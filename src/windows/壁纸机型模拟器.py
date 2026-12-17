@@ -1723,15 +1723,39 @@ def run_gui_tk():
     src_lbl.pack(anchor='w', pady=(6, 2))
     ttk.Label(left, text='💡 .tendies / .tendiex / 图片可直接拖进窗口打开', style='Sub.TLabel', wraplength=290).pack(anchor='w', pady=(0, 6))
 
-    # 状态选择（.tendies 时可用）
+    # 状态选择（.tendies 时可用）：三个分段按钮，播放动画时也能直接切换三态
     st_frame = ttk.Frame(left, style='Panel.TFrame')
     st_frame.pack(fill='x', pady=(2, 6))
     ttk.Label(st_frame, text='状态帧：').pack(side='left')
     state_var = tk.StringVar(value='Locked')
-    state_cb = ttk.Combobox(st_frame, textvariable=state_var, values=['Locked', 'Unlock', 'Sleep'],
-                            state='disabled', width=10)
-    state_cb.pack(side='left')
-    state_cb.bind('<<ComboboxSelected>>', lambda e: on_state_change())
+    state_btn_box = ttk.Frame(st_frame, style='Panel.TFrame')
+    state_btn_box.pack(side='left', fill='x', expand=True)
+    state_btns = {}
+
+    def _refresh_state_buttons():
+        cur = state_var.get()
+        enabled = bool(state.get('states'))
+        for _nm, _b in state_btns.items():
+            try:
+                _b.configure(style='TabSel.TButton' if _nm == cur else 'Tab.TButton',
+                             state='normal' if enabled else 'disabled')
+            except Exception:
+                pass
+
+    def _pick_state_btn(name):
+        if not state.get('states'):
+            return
+        if state_var.get() != name:
+            state_var.set(name)
+        on_state_change()
+
+    for _sname in ('Locked', 'Unlock', 'Sleep'):
+        _sb = RoundButton(state_btn_box, text=_sname, style='Tab.TButton',
+                          command=lambda n=_sname: _pick_state_btn(n),
+                          state='disabled', height=28, radius=10)
+        _sb.pack(side='left', expand=True, fill='x', padx=(4 if _sname != 'Locked' else 0, 0))
+        state_btns[_sname] = _sb
+    _refresh_state_buttons()
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
     play_btn.pack(fill='x', pady=(0, 2))
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
@@ -2155,7 +2179,7 @@ def run_gui_tk():
         play_btn.config(state='disabled', text='▶ 播放动画')
         src_lbl.config(text='图片：%s（%d×%d px）' % (state['src_name'], img.width, img.height))
         state_var.set('Locked')
-        state_cb.config(state='disabled')
+        _refresh_state_buttons()
         # 自动按比例填原画尺寸：默认若比例 ≈ 402:874 用 402×874，否则像素尺寸
         if abs(img.width / img.height - 402 / 874) < 0.02:
             bw_var.set('402'); bh_var.set('874')
@@ -2199,7 +2223,7 @@ def run_gui_tk():
         state['states'] = states
         state['cur_state'] = 'Locked'
         state_var.set('Locked')
-        state_cb.config(state='readonly')
+        _refresh_state_buttons()
         state['src'] = states['Locked']
         state['src_name'] = os.path.basename(p)
         if pkg['anim_count'] > 0:
@@ -2229,8 +2253,11 @@ def run_gui_tk():
                 state['src'] = state['states'][name]
                 state['cur_state'] = name
                 if state.get('playing'):
+                    # 播放中不重建卡片控件，下一帧由 _tick_play 按新状态重渲染，切换更顺滑
                     state['t0'] = time.monotonic()
-                refresh()
+                else:
+                    refresh()
+        _refresh_state_buttons()
 
     def export_sheet():
         src = get_src()
@@ -2409,14 +2436,39 @@ def run_gui_direct():
     src_lbl.pack(anchor='w', pady=(6, 2))
     ttk.Label(left, text='💡 拖入 .tendies / .tendiex / 图片即可打开\n🔍 点击机型卡片可放大预览（滚轮缩放）', style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(0, 6))
 
+    # 状态选择（.tendies 时可用）：三个分段按钮，播放动画时也能直接切换三态
     st_frame = ttk.Frame(left, style='Panel.TFrame')
     st_frame.pack(fill='x', pady=(2, 6))
     ttk.Label(st_frame, text='状态帧：').pack(side='left')
     state_var = tk.StringVar(value='Locked')
-    state_cb = ttk.Combobox(st_frame, textvariable=state_var, values=['Locked', 'Unlock', 'Sleep'],
-                            state='disabled', width=10)
-    state_cb.pack(side='left')
-    state_cb.bind('<<ComboboxSelected>>', lambda e: on_state_change())
+    state_btn_box = ttk.Frame(st_frame, style='Panel.TFrame')
+    state_btn_box.pack(side='left', fill='x', expand=True)
+    state_btns = {}
+
+    def _refresh_state_buttons():
+        cur = state_var.get()
+        enabled = bool(state.get('states'))
+        for _nm, _b in state_btns.items():
+            try:
+                _b.configure(style='TabSel.TButton' if _nm == cur else 'Tab.TButton',
+                             state='normal' if enabled else 'disabled')
+            except Exception:
+                pass
+
+    def _pick_state_btn(name):
+        if not state.get('states'):
+            return
+        if state_var.get() != name:
+            state_var.set(name)
+        on_state_change()
+
+    for _sname in ('Locked', 'Unlock', 'Sleep'):
+        _sb = RoundButton(state_btn_box, text=_sname, style='Tab.TButton',
+                          command=lambda n=_sname: _pick_state_btn(n),
+                          state='disabled', height=28, radius=10)
+        _sb.pack(side='left', expand=True, fill='x', padx=(4 if _sname != 'Locked' else 0, 0))
+        state_btns[_sname] = _sb
+    _refresh_state_buttons()
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
     play_btn.pack(fill='x', pady=(0, 2))
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
@@ -3127,7 +3179,7 @@ def run_gui_direct():
         play_btn.config(state='disabled', text='▶ 播放动画')
         src_lbl.config(text='图片：%s（%d×%d px）' % (state['src_name'], img.width, img.height))
         state_var.set('Locked')
-        state_cb.config(state='disabled')
+        _refresh_state_buttons()
         if abs(img.width / img.height - 402 / 874) < 0.02:
             bw_var.set('402'); bh_var.set('874')
         else:
@@ -3175,7 +3227,7 @@ def run_gui_direct():
         state['cur_state'] = 'Locked'
         state['t_frozen'] = 0.0
         state_var.set('Locked')
-        state_cb.config(state='readonly')
+        _refresh_state_buttons()
         state['src'] = states['Locked']
         state['src_name'] = os.path.basename(p)
         if pkg['anim_count'] > 0:
@@ -3208,6 +3260,7 @@ def run_gui_direct():
                 if state.get('playing'):
                     state['t0'] = time.monotonic()
                 state['dirty'] = True
+        _refresh_state_buttons()
 
     def export_sheet():
         src = state['src']
@@ -3759,8 +3812,7 @@ def run_gui_direct():
                     if _zretry[0] <= 60:
                         root.after(150, _test_zoom_state)
                     return
-                state_var.set(_zstate)
-                on_state_change()
+                _pick_state_btn(_zstate)
             root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_STATE_AT', '2200')), _test_zoom_state)
         if os.environ.get('WALLSIM_TEST_ZOOM_PLAY') == '1':
             def _test_zoom_play():

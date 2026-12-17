@@ -16,7 +16,7 @@
 - **68 款机型**：38 款 iPhone（含 iPhone 18 / 17 / 16 / 15 / 14 / 13 / 12 / 11 / XS / XR / SE、iPhone Air、iPhone Duo 外屏与内屏）+ 30 款 iPad（iPad Pro M5/M4/M2/M1、iPad Air M4/M3/M2/Air 5/4/3、iPad A16 / 第 10/9/8/7 代、iPad mini A20 Pro / A17 Pro / 第 6/5 代）。
 - **iPhone / iPad 分区切换**：两个列表互斥，切到 iPad 自动清空 iPhone 选择，切回 iPhone 自动清空 iPad 选择；支持全选 / 全不选并即时刷新。
 - **横竖屏预览**：iPad 全系与 iPhone Duo 内屏支持竖屏 / 横屏切换。
-- **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；切换 Locked / Unlock / Sleep 三态并播放 / 暂停动画；滚动页面、拖动窗口时动画不中断。
+- **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；用 **Locked / Unlock / Sleep** 三个分段按钮切换状态帧并播放 / 暂停动画，播放中也能直接切换；滚动页面、拖动窗口时动画不中断。
 - **单机型放大预览**：在网格里点击任意机型卡片即可放大查看单机型细节（原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角按钮退出；放大状态下也能切换状态帧、播放动画。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等。
@@ -62,8 +62,9 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 - **macOS 版打开加密 `.tendiex` 的报错提示更清楚**：以前输错密码或文件损坏时可能弹出难以理解的 `Error -3 while decompressing data: incorrect header check`；现在统一提示「密码不正确，请重新输入」，并允许重新输入。打开文件出错时还会把详细信息写入日志 `~/Library/Logs/壁纸机型模拟器.log`，方便反馈问题。
 - **macOS 版放大预览缩放更流畅**：触控板缩放改为按滚动量连续缩放（去掉原来的 150px 累积阈值，慢速滑动也即时跟手、快速滑动不必等松手才生效）；缩放 / 拖动时改用快速重采样并节流重绘（连续滑动只按最新状态出帧），停手约 0.2 秒后再补一帧 LANCZOS 高质量画面。
 - **macOS 版恢复三态分段按钮**：左下「状态帧」恢复为 **Locked / Unlock / Sleep** 三个分段按钮（此前移植放大预览时被旧版下拉框覆盖）；播放动画时也能直接切换三态，不再重建卡片造成跳动和切换延迟；放大预览状态下同样可以切换。
+- **Windows 版恢复三态分段按钮**：Windows 版「状态帧」同样由下拉框改为 **Locked / Unlock / Sleep** 三个分段按钮；播放动画与放大预览时都能直接切换，不再重建卡片造成跳动和切换延迟。
 - **macOS 版同步更新**：macOS 源码、使用说明与 Windows 版同步至同一版本，重新打包 `WallpaperSimulator-v1.1.0-macOS-arm64.zip`。
-- **Windows 版重新打包**：单文件版 `WallpaperSimulator-v1.1.0-Windows-x64.exe` 与快速版 `WallpaperSimulator-v1.1.0-Windows-x64-fast.zip` 均基于最新源码构建，包含放大预览功能。
+- **Windows 版重新打包**：单文件版 `WallpaperSimulator-v1.1.0-Windows-x64.exe` 与快速版 `WallpaperSimulator-v1.1.0-Windows-x64-fast.zip` 均基于最新源码构建，包含放大预览与三态分段按钮。
 - 下载文件名中的版本号由 `v1.0.0` 更新为 `v1.1.0`，`SHA256SUMS.txt` 同步更新。
 
 ### v1.0.0
@@ -75,7 +76,7 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 1. 启动软件后，左侧切换到 **iPhone** 或 **iPad** 分区；在竖屏 / 横屏选项中选择方向。
 2. 勾选需要对比的机型，或用列表下方的「全选 / 全不选」批量选择。
 3. 把 `.tendies` / `.tendiex` / 预览图直接拖进窗口，或点「打开预览图片」「打开 .tendies 包」；打开 `.tendiex` 时按提示输入密码。如果手里只有 `.tendies`、想测试 `.tendiex` 的密码流程，可先用配套的 [tendies 转换器](https://github.com/fyc9613451220-hue/tendies-converter) 加密成 `.tendiex`。
-4. 点「状态帧」按钮（macOS 版为 Locked / Unlock / Sleep 三个分段按钮，Windows 版为下拉框）切换 **Locked / Unlock / Sleep**，点击「播放动画」预览动态效果；可调整原画尺寸、裁切重心和「叠加模拟锁屏界面」。
+4. 点「状态帧」的 **Locked / Unlock / Sleep** 分段按钮切换三态（Windows 版与 macOS 版一致），点击「播放动画」预览动态效果；可调整原画尺寸、裁切重心和「叠加模拟锁屏界面」。
 5. 点击任意机型卡片可进入**单机型放大预览**（滚轮缩放、按住拖动平移、双击复位，Esc 或右上角「退出放大」返回）。
 6. 点击「导出对比图…」保存当前所有已选机型的对比图。
 
