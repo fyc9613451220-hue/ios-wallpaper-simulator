@@ -579,7 +579,11 @@ class _TendiexZip:
         except Exception:
             if comp_method == 0:
                 raise
+        try:
             return _decrypt_data(False)
+        except zlib.error:
+            # 密码校验虽然通过，但解出来的内容解压失败：按「密码不对 / 文件损坏」处理，给出可读提示并允许重输
+            raise TendiexPasswordError('密码不正确或文件已损坏')
 
     def read(self, name):
         if name in self._cache:
@@ -870,10 +874,11 @@ def render_tendies_frame(pkg, state='Locked', t=0.0):
 class ThumbRenderer:
     """按单个机型的缩略图尺寸直接渲染动画帧（不调用显卡，纯 CPU PIL）：
     静态图层一次性预合成为背景块，动态图层逐帧用缓存小图叠加。"""
-    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH):
+    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False):
         self.pkg = pkg
         self.dev = dev
         self.TH = TH
+        self.prefer_orig = prefer_orig
         W, H, top = dev[1], dev[2], dev[4]
         self.tw = tw = round(W * TH / H)
         s = max(W / bw, H / bh)
@@ -901,7 +906,8 @@ class ThumbRenderer:
         if im is not None:
             return im
         pkg = self.pkg
-        src = pkg['resized'].get((asset, fw, fh))
+        # 放大预览（prefer_orig=True）时跳过 1× 逻辑分辨率的缓存，直接从原画素材重采样，保证细节清晰
+        src = None if self.prefer_orig else pkg['resized'].get((asset, fw, fh))
         if src is None:
             best = None
             br = 1.35
@@ -1152,11 +1158,11 @@ class GpuThumbRenderer:
     """显卡(OpenGL)渲染的单机型缩略动画：
     静态图层在 CPU 一次性预合成后传成贴图，动态图层的位移/缩放/旋转/透明度由 GPU 每帧合成，
     再把结果读回给 Tk 显示。"""
-    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH):
+    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False):
         ctx = _get_gl()
         self.ctx = ctx
         self.pkg = pkg
-        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH)
+        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=prefer_orig)
         self.x0 = self.cpu.x0
         self.y0 = self.cpu.y0
         self.kx = self.cpu.kx
@@ -1747,6 +1753,59 @@ def run_gui_tk():
 
     state = dict(src=None, src_name='（未载入）', states=None, cur_state='Locked',
                  base_w=402, base_h=874, parsed=None, playing=False, t0=0.0, orient='portrait')
+    state['_wheel_acc'] = 0.0
+
+    def _wheel_scroll_units(delta, speed=1):
+        """统一 Windows 滚轮（±120）和 macOS 触控板/鼠标（小整数）的滚动量。"""
+        if not delta:
+            return 0
+        try:
+            d = float(delta)
+        except Exception:
+            return 0
+        if abs(d) >= 120:
+            return -int(d / 120.0) * speed
+        acc = state.get('_wheel_acc', 0.0) - d * speed
+        units = int(acc)
+        if units == 0:
+            state['_wheel_acc'] = acc
+            return 0
+        state['_wheel_acc'] = acc - units
+        return units
+
+    def _touchpad_dx_dy(delta):
+        """Tk 9 的 <TouchpadScroll> 把横纵滚动量打包在 %D：高 16 位 dx，低 16 位有符号 dy。"""
+        try:
+            packed = int(delta)
+        except Exception:
+            try:
+                packed = int(float(delta))
+            except Exception:
+                return 0, 0
+        dx = packed >> 16
+        low = packed & 0xffff
+        dy = low if low < 0x8000 else low - 0x10000
+        return dx, dy
+
+    def _scroll_canvas_pixels(canvas, dy):
+        if not dy:
+            return
+        try:
+            parts = [float(x) for x in str(canvas.cget('scrollregion')).split()]
+            if len(parts) < 4:
+                return
+            total = parts[3] - parts[1]
+            if total <= 1:
+                return
+            cur = canvas.yview()
+            new_f = cur[0] - float(dy) / total
+            if new_f < 0.0:
+                new_f = 0.0
+            elif new_f > 1.0:
+                new_f = 1.0
+            canvas.yview_moveto(new_f)
+        except Exception:
+            pass
     _default_iphone_names = {
         'iPhone 18 Pro Max (6.9″)', 'iPhone 18 Pro (6.3″)',
         'iPhone 17 Pro Max (6.9″)', 'iPhone 17 Pro (6.3″)', 'iPhone 17 (6.3″)',
@@ -1771,7 +1830,8 @@ def run_gui_tk():
     RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
     src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=290)
     src_lbl.pack(anchor='w', pady=(6, 2))
-    ttk.Label(left, text='💡 .tendies / .tendiex / 图片可直接拖进窗口打开', style='Sub.TLabel', wraplength=290).pack(anchor='w', pady=(0, 6))
+    ttk.Label(left, text='💡 拖入 .tendies / .tendiex / 图片即可打开\n🔍 点击机型卡片可放大预览（滚轮缩放）',
+              style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(0, 6))
 
     # 状态选择（.tendies 时可用）
     st_frame = ttk.Frame(left, style='Panel.TFrame')
@@ -1910,10 +1970,30 @@ def run_gui_tk():
         bn = RoundButton(bf, text=title + ' 全不选', command=lambda: _set_group(False), height=30, radius=11)
         bn.pack(side='left', expand=True, fill='x', padx=(6, 0))
         def _wheel(e):
-            canvas.yview_scroll(int(-e.delta / 120) * 2, 'units')
+            units = _wheel_scroll_units(getattr(e, 'delta', 0), 1 if _IS_MAC else 2)
+            if units:
+                canvas.yview_scroll(units, 'units')
+            return 'break'
+        def _touchpad(e):
+            try:
+                _dx, dy = _touchpad_dx_dy(getattr(e, 'delta', 0))
+            except Exception:
+                dy = 0
+            if os.environ.get('WALLSIM_MAC_TEST_EVLOG'):
+                try:
+                    with open(os.environ['WALLSIM_MAC_TEST_EVLOG'], 'a', encoding='utf-8') as _ef:
+                        _ef.write('list touchpad raw=%r dx=%r dy=%r\n' % (getattr(e, 'delta', None), _dx, dy))
+                except Exception:
+                    pass
+            if dy:
+                _scroll_canvas_pixels(canvas, dy)
             return 'break'
         for w in wheel_widgets + [bf, ba, bn]:
             w.bind('<MouseWheel>', _wheel)
+            try:
+                w.bind('<TouchpadScroll>', _touchpad)
+            except Exception:
+                pass
         return outer, ba, bn, canvas
 
     grp_iphone, btn_all, btn_none, iph_canvas = _build_scroll_group(dev_box, 'iPhone', 0, n_iph)
@@ -1960,6 +2040,8 @@ def run_gui_tk():
     right = ttk.Frame(root, style='TFrame')
     right.pack(side='left', fill='both', expand=True)
     cv = tk.Canvas(right, bg=BG, highlightthickness=0)
+    if _IS_MAC:
+        cv.configure(yscrollincrement=20)
     vsb = ttk.Scrollbar(right, orient='vertical', command=cv.yview)
     cv.configure(yscrollcommand=vsb.set)
     vsb.pack(side='right', fill='y')
@@ -1980,8 +2062,43 @@ def run_gui_tk():
 
     def mouse_wheel(e):
         state['scroll_until'] = time.monotonic() + 0.35
-        cv.yview_scroll(int(-e.delta / 120), 'units')
+        if os.environ.get('WALLSIM_MAC_TEST_EVLOG'):
+            try:
+                with open(os.environ['WALLSIM_MAC_TEST_EVLOG'], 'a', encoding='utf-8') as _ef:
+                    _ef.write('right mousewheel raw=%r\n' % (getattr(e, 'delta', None),))
+            except Exception:
+                pass
+        units = _wheel_scroll_units(getattr(e, 'delta', 0), 1)
+        if units:
+            cv.yview_scroll(units, 'units')
+        return 'break'
     cv.bind_all('<MouseWheel>', mouse_wheel)
+
+    def touchpad_wheel(e):
+        state['scroll_until'] = time.monotonic() + 0.35
+        try:
+            _dx, dy = _touchpad_dx_dy(getattr(e, 'delta', 0))
+        except Exception:
+            _dx, dy = 0, 0
+        if os.environ.get('WALLSIM_MAC_TEST_EVLOG'):
+            try:
+                with open(os.environ['WALLSIM_MAC_TEST_EVLOG'], 'a', encoding='utf-8') as _ef:
+                    _ef.write('right touchpad raw=%r dx=%r dy=%r\n' % (getattr(e, 'delta', None), _dx, dy))
+            except Exception:
+                pass
+        if dy:
+            _scroll_canvas_pixels(cv, dy)
+        if os.environ.get('WALLSIM_MAC_TEST_EVLOG'):
+            try:
+                with open(os.environ['WALLSIM_MAC_TEST_EVLOG'], 'a', encoding='utf-8') as _ef:
+                    _ef.write('  right yview=%r\n' % (cv.yview(),))
+            except Exception:
+                pass
+        return 'break'
+    try:
+        cv.bind_all('<TouchpadScroll>', touchpad_wheel)
+    except Exception:
+        pass
     cv.bind('<ButtonPress-1>', lambda e: state.update(scroll_until=time.monotonic() + 0.4))
     cv.bind('<B1-Motion>', lambda e: state.update(scroll_until=time.monotonic() + 0.4))
 
@@ -2028,18 +2145,403 @@ def run_gui_tk():
             y0 = (bh - ch) / 2.0
         y0 = max(0.0, min(bh - ch, y0))
         tw = round(W * TH / H)
-        disp = frame.resize((tw, TH), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
+        bx0 = max(0.0, x0)
+        by0 = max(0.0, y0)
+        bx1 = min(float(frame.width), x0 + cw)
+        by1 = min(float(frame.height), y0 + ch)
+        disp = frame.resize((tw, TH), Image.BILINEAR, box=(bx0, by0, bx1, by1)).convert('RGBA')
         ui_t = _get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
         disp.putalpha(_get_mask_thumb(dev, tw, TH))
         return disp
 
+    # ------------------------------------------------------------ 单机型放大预览
+    ZOOM_MAX = 3.0
+    ZBAR_BG = '#161922'
+    zoom_overlay = tk.Frame(right, bg=BG)
+    zoom_top = tk.Frame(zoom_overlay, bg=ZBAR_BG, height=52)
+    zoom_top.pack(side='top', fill='x')
+    zoom_top.pack_propagate(False)
+    zoom_title = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg=FG, font=(_UI_FONT, 12, 'bold'))
+    zoom_title.pack(side='left', padx=(16, 10))
+    zoom_spec = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg='#7fc79a', font=(_UI_FONT, 9))
+    zoom_spec.pack(side='left')
+    zoom_close_btn = RoundButton(zoom_top, text='× 退出放大 (Esc)', command=lambda: close_zoom(),
+                                 height=30, radius=11, bg=ZBAR_BG)
+    zoom_close_btn.pack(side='right', padx=10, pady=11)
+    zoom_hint = tk.Label(zoom_overlay, text='', bg=ZBAR_BG, fg=SUB, font=(_UI_FONT, 9))
+    zoom_hint.pack(side='bottom', fill='x', ipady=5)
+    zoom_canvas = tk.Canvas(zoom_overlay, bg=BG, highlightthickness=0, bd=0)
+    zoom_canvas.pack(side='top', fill='both', expand=True)
+
+    def _zoom_fit(z, vw, vh):
+        """1× 时设备图在放大画布里的显示尺寸与中心坐标。"""
+        tw, th0 = max(1, z['tw']), max(1, z['TH'])
+        avail_w = max(40.0, vw - 48.0)
+        avail_h = max(40.0, vh - 24.0)
+        fh = min(avail_h, avail_w * th0 / float(tw))
+        fw = fh * tw / float(th0)
+        return fw, fh, vw / 2.0, vh / 2.0
+
+    def _zoom_clamp(z, vw, vh):
+        fw, fh, _cx, _cy = _zoom_fit(z, vw, vh)
+        s = z['scale']
+        mx = max(0.0, (fw * s - vw) / 2.0)
+        my = max(0.0, (fh * s - vh) / 2.0)
+        z['ox'] = max(-mx, min(mx, z['ox']))
+        z['oy'] = max(-my, min(my, z['oy']))
+
+    def _zoom_update_hint(z):
+        try:
+            zoom_hint.config(text='缩放 %.2f×   ·   滚轮 / 触控板滑动缩放 · 按住拖动平移 · 双击复位 · Esc 退出' % z['scale'])
+        except Exception:
+            pass
+
+    def _zdump_zoom():
+        z = state.get('zoom')
+        if z is None:
+            return 'None'
+        return 'on scale=%.2f ox=%.1f oy=%.1f tw=%d TH=%d kind=%s dev=%s' % (
+            z['scale'], z['ox'], z['oy'], z['tw'], z['TH'], z['kind'], z['dev'][0])
+
+    def _zoom_redraw():
+        z = state.get('zoom')
+        if z is None:
+            return
+        master = z.get('master')
+        if master is None:
+            return
+        vw = zoom_canvas.winfo_width()
+        vh = zoom_canvas.winfo_height()
+        if vw < 8 or vh < 8:
+            return
+        _zoom_clamp(z, vw, vh)
+        fw, fh, cfx, cfy = _zoom_fit(z, vw, vh)
+        s = z['scale']
+        dw, dh = fw * s, fh * s
+        dx = cfx + z['ox'] - dw / 2.0
+        dy = cfy + z['oy'] - dh / 2.0
+        view = Image.new('RGB', (vw, vh), (18, 20, 26))
+        ix0 = max(0, int(math.floor(dx)))
+        iy0 = max(0, int(math.floor(dy)))
+        ix1 = min(vw, int(math.ceil(dx + dw)))
+        iy1 = min(vh, int(math.ceil(dy + dh)))
+        if ix1 > ix0 and iy1 > iy0:
+            mw, mh = master.size
+            kx = mw / float(dw)
+            ky = mh / float(dh)
+            bx0 = max(0.0, (ix0 - dx) * kx)
+            by0 = max(0.0, (iy0 - dy) * ky)
+            bx1 = min(float(mw), (ix1 - dx) * kx)
+            by1 = min(float(mh), (iy1 - dy) * ky)
+            if bx1 - bx0 > 0.01 and by1 - by0 > 0.01:
+                tw_v, th_v = ix1 - ix0, iy1 - iy0
+                shrink = (bx1 - bx0) >= tw_v and (by1 - by0) >= th_v
+                piece = master.resize((tw_v, th_v), Image.LANCZOS if shrink else Image.BILINEAR,
+                                      box=(bx0, by0, bx1, by1))
+                view.paste(piece, (ix0, iy0), piece)
+        try:
+            z['vw'], z['vh'] = vw, vh
+            ph = z.get('photo')
+            if ph is not None and ph.width() == vw and ph.height() == vh and z.get('img_id') is not None:
+                ph.paste(view)
+            else:
+                ph = ImageTk.PhotoImage(view)
+                z['photo'] = ph
+                if z.get('img_id') is not None:
+                    zoom_canvas.itemconfigure(z['img_id'], image=ph)
+                else:
+                    z['img_id'] = zoom_canvas.create_image(0, 0, anchor='nw', image=ph)
+        except Exception:
+            pass
+
+    def _zoom_master_th(z, vw, vh):
+        """放大主人图（高清渲染）的目标高度：约 1× 显示高度的 2.4 倍，并限制总量避免拖慢。"""
+        _fw, fh, _cx, _cy = _zoom_fit(z, vw, vh)
+        th0 = int(round(fh * 2.4))
+        th0 = max(960, min(2400, th0))
+        tw0 = max(1, int(round(z['dev'][1] * th0 / float(z['dev'][2]))))
+        if tw0 * th0 > 3600000:
+            k = math.sqrt(3600000.0 / float(tw0 * th0))
+            th0 = max(480, int(th0 * k))
+            tw0 = max(1, int(round(z['dev'][1] * th0 / float(z['dev'][2]))))
+        return tw0, th0
+
+    def _zoom_make_pkg_rend(z, pkg, rkey, bw, bh, anchor, with_ui):
+        """建一个高清（约 2.4 倍）渲染器；高负载时回退 CPU。"""
+        old = z.get('rend')
+        if old is not None and hasattr(old, 'close'):
+            try:
+                old.close()
+            except Exception:
+                pass
+        z['rend'] = None
+        dev = z['dev']
+        th0 = z['TH']
+        rend = None
+        if state.get('gpu_available') is None:
+            try:
+                state['gpu_available'] = gpu_info() is not None
+            except Exception:
+                state['gpu_available'] = False
+        if state.get('gpu_available'):
+            try:
+                rend = GpuThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, th0, prefer_orig=True)
+                z['rend_gpu'] = True
+            except Exception:
+                state['gpu_available'] = False
+                rend = None
+        if rend is None:
+            rend = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, th0, prefer_orig=True)
+            z['rend_gpu'] = False
+        z['rend'] = rend
+        z['rkey'] = rkey
+        z['bw'], z['bh'], z['anchor'], z['with_ui'] = bw, bh, anchor, with_ui
+        z['tw'] = rend.tw
+        z['TH'] = rend.TH
+
+    def _zoom_apply_state(name):
+        z = state.get('zoom')
+        if z is None:
+            return
+        z['state_name'] = name
+        if z.get('kind') == 'pkg' and z.get('rend') is not None:
+            try:
+                z['master'] = z['rend'].render(name, 0.0)
+                _zoom_redraw()
+            except Exception:
+                pass
+
+    def close_zoom(silent=False):
+        z = state.get('zoom')
+        if z is None:
+            return
+        state['zoom'] = None
+        try:
+            zoom_overlay.place_forget()
+            # macOS Tk 9 下 place_forget 后下层画布偶发不重绘（屏上残留放大图），重新 pack 一次强制重绘
+            cv.pack_forget()
+            cv.pack(side='left', fill='both', expand=True)
+        except Exception:
+            if os.environ.get('WALLSIM_MAC_TEST_ZOOM_LOG'):
+                import traceback
+                traceback.print_exc()
+        rend = z.get('rend')
+        if rend is not None and hasattr(rend, 'close'):
+            try:
+                rend.close()
+            except Exception:
+                pass
+        z['rend'] = None
+        z['master'] = None
+        z['photo'] = None
+        if not silent and state.pop('_zoom_state_dirty', False):
+            refresh()
+
+    def enter_zoom(di, dev, spec_txt):
+        if state.get('zoom') is not None:
+            close_zoom(silent=True)
+        src = get_src()
+        if src is None:
+            return
+        kind = 'pkg' if (state.get('parsed') is not None and state.get('states')) else 'img'
+        try:
+            bw = max(1, int(float(bw_var.get())))
+            bh = max(1, int(float(bh_var.get())))
+        except Exception:
+            bw, bh = 402, 874
+        sname = state_var.get()
+        if sname not in ('Locked', 'Unlock', 'Sleep'):
+            sname = 'Locked'
+        z = dict(di=di, dev=dev, spec=spec_txt, kind=kind, bw=bw, bh=bh,
+                 anchor=anchor_var.get(), with_ui=bool(ui_var.get()),
+                 scale=1.0, ox=0.0, oy=0.0, master=None, rend=None, rend_gpu=False,
+                 tw=max(1, int(dev[1])), TH=max(1, int(dev[2])), photo=None, img_id=None, vw=0, vh=0,
+                 state_name=sname, t=0.0, rkey=None, _drag=None, _tp_acc=0.0,
+                 _stats=[0, 0.0, 0.0])
+        state['zoom'] = z
+        zoom_title.config(text='🔍 ' + dev[0])
+        zoom_spec.config(text=spec_txt)
+        zoom_overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
+        zoom_overlay.lift()
+        try:
+            zoom_overlay.update_idletasks()
+        except Exception:
+            pass
+        vw = zoom_canvas.winfo_width()
+        vh = zoom_canvas.winfo_height()
+        if vw < 40 or vh < 40:
+            vw = max(320, right.winfo_width())
+            vh = max(320, right.winfo_height() - 90)
+        tw0, th0 = _zoom_master_th(z, vw, vh)
+        z['tw'], z['TH'] = tw0, th0
+        try:
+            if kind == 'pkg':
+                _zoom_make_pkg_rend(z, state['parsed'],
+                                    (bw, bh, z['anchor'], z['with_ui'], state.get('orient', 'portrait')),
+                                    bw, bh, z['anchor'], z['with_ui'])
+                z['master'] = z['rend'].render(sname, 0.0)
+            else:
+                z['master'] = _fast_thumb(src, bw, bh, dev, z['anchor'], z['with_ui'], th0)
+        except Exception:
+            if os.environ.get('WALLSIM_MAC_TEST_ZOOM_LOG'):
+                import traceback
+                traceback.print_exc()
+            close_zoom(silent=True)
+            return
+        _zoom_update_hint(z)
+        _zoom_redraw()
+        try:
+            if vw != zoom_canvas.winfo_width() or vh != zoom_canvas.winfo_height():
+                root.after(30, _zoom_redraw)
+        except Exception:
+            pass
+
+    def _zoom_cell_down(e, di, dev, spec_txt):
+        state['_cell_press'] = (time.monotonic(), e.x_root, e.y_root, di, dev, spec_txt)
+
+    def _zoom_cell_up(e):
+        p = state.pop('_cell_press', None)
+        if not p:
+            return
+        t0, xr, yr, di, dev, spec_txt = p
+        if time.monotonic() - t0 <= 0.45 and abs(e.x_root - xr) <= 5 and abs(e.y_root - yr) <= 5:
+            enter_zoom(di, dev, spec_txt)
+
+    def _zoom_scale_apply(mx, my, steps):
+        z = state.get('zoom')
+        if z is None or not steps:
+            return
+        vw = zoom_canvas.winfo_width()
+        vh = zoom_canvas.winfo_height()
+        if vw < 8 or vh < 8:
+            return
+        old = z['scale']
+        new = old * (1.18 ** steps)
+        if new < 1.0:
+            new = 1.0
+        if new > ZOOM_MAX:
+            new = ZOOM_MAX
+        if abs(new - old) < 1e-4:
+            return
+        fw, fh, cfx, cfy = _zoom_fit(z, vw, vh)
+        dx0 = cfx + z['ox'] - fw * old / 2.0
+        dy0 = cfy + z['oy'] - fh * old / 2.0
+        u = (mx - dx0) / max(1e-6, fw * old)
+        v = (my - dy0) / max(1e-6, fh * old)
+        z['scale'] = new
+        if new <= 1.0001:
+            z['scale'] = 1.0
+            z['ox'] = 0.0
+            z['oy'] = 0.0
+        else:
+            dx1 = mx - u * fw * new
+            dy1 = my - v * fh * new
+            z['ox'] = dx1 - (cfx - fw * new / 2.0)
+            z['oy'] = dy1 - (cfy - fh * new / 2.0)
+        _zoom_clamp(z, vw, vh)
+        _zoom_update_hint(z)
+        _zoom_redraw()
+
+    def _zoom_reset(e=None):
+        z = state.get('zoom')
+        if z is None:
+            return 'break'
+        z['scale'] = 1.0
+        z['ox'] = 0.0
+        z['oy'] = 0.0
+        z['_drag'] = None
+        _zoom_update_hint(z)
+        _zoom_redraw()
+        return 'break'
+
+    def _zoom_on_wheel(e):
+        if state.get('zoom') is None:
+            return
+        units = _wheel_scroll_units(getattr(e, 'delta', 0), 1)
+        if units:
+            _zoom_scale_apply(e.x, e.y, -units)
+        return 'break'
+
+    def _zoom_on_touchpad(e):
+        z = state.get('zoom')
+        if z is None:
+            return 'break'
+        try:
+            _dx, dy = _touchpad_dx_dy(getattr(e, 'delta', 0))
+        except Exception:
+            dy = 0
+        if not dy:
+            return 'break'
+        acc = z.get('_tp_acc', 0.0) + dy
+        step = int(acc / 150.0)
+        z['_tp_acc'] = acc - step * 150.0
+        if step:
+            vw = zoom_canvas.winfo_width()
+            vh = zoom_canvas.winfo_height()
+            try:
+                mx = float(e.x)
+                my = float(e.y)
+                if not (0 <= mx <= vw and 0 <= my <= vh):
+                    mx, my = vw / 2.0, vh / 2.0
+            except Exception:
+                mx, my = vw / 2.0, vh / 2.0
+            _zoom_scale_apply(mx, my, step)
+        return 'break'
+
+    def _zoom_on_press(e):
+        z = state.get('zoom')
+        if z is None:
+            return
+        z['_drag'] = [e.x_root, e.y_root, z['ox'], z['oy']]
+
+    def _zoom_on_drag(e):
+        z = state.get('zoom')
+        if z is None:
+            return
+        d = z.get('_drag')
+        if not d:
+            return
+        z['ox'] = d[2] + (e.x_root - d[0])
+        z['oy'] = d[3] + (e.y_root - d[1])
+        _zoom_clamp(z, zoom_canvas.winfo_width(), zoom_canvas.winfo_height())
+        _zoom_redraw()
+
+    def _zoom_on_release(e):
+        z = state.get('zoom')
+        if z is not None:
+            z['_drag'] = None
+
+    def _zoom_on_configure(e=None):
+        if state.get('zoom') is not None:
+            _zoom_redraw()
+
+    def _on_escape(e=None):
+        if state.get('zoom') is not None:
+            close_zoom()
+            return 'break'
+
+    zoom_canvas.bind('<MouseWheel>', _zoom_on_wheel)
+    try:
+        zoom_canvas.bind('<TouchpadScroll>', _zoom_on_touchpad)
+    except Exception:
+        pass
+    zoom_canvas.bind('<ButtonPress-1>', _zoom_on_press)
+    zoom_canvas.bind('<B1-Motion>', _zoom_on_drag)
+    zoom_canvas.bind('<ButtonRelease-1>', _zoom_on_release)
+    zoom_canvas.bind('<Double-Button-1>', _zoom_reset)
+    zoom_canvas.bind('<Configure>', _zoom_on_configure)
+    root.bind('<Escape>', _on_escape, add='+')
+
     def get_src():
         return state['src']
 
     def refresh():
         nonlocal placeholder
+        if state.get('zoom') is not None:
+            close_zoom(silent=True)
+        state.pop('_zoom_state_dirty', None)
         for w in inner.winfo_children():
             w.destroy()
         for c in cells:
@@ -2097,11 +2599,20 @@ def run_gui_tk():
             photo_refs.append(ph)
             cell = tk.Frame(rowf, bg=BG)
             cell.pack(side='left', padx=PADX)
-            tk.Label(cell, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, 10, 'bold')).pack()
-            tk.Label(cell, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, 8)).pack(pady=(1, 5))
+            title_lbl = tk.Label(cell, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, 10, 'bold'))
+            title_lbl.pack()
+            spec_lbl = tk.Label(cell, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, 8))
+            spec_lbl.pack(pady=(1, 5))
             lbl = tk.Label(cell, image=ph, bg=BG, bd=0)
             lbl.pack()
-            cells.append(dict(dev=dev, lbl=lbl, TH=TH, ph=ph))
+            cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH, ph=ph))
+            for w in (cell, title_lbl, spec_lbl, lbl):
+                try:
+                    w.configure(cursor='hand2')
+                except Exception:
+                    pass
+                w.bind('<ButtonPress-1>', lambda e, i=di, d=dev, s=spec_txt: _zoom_cell_down(e, i, d, s))
+                w.bind('<ButtonRelease-1>', _zoom_cell_up)
         inner.update_idletasks()
         on_conf()
 
@@ -2149,6 +2660,28 @@ def run_gui_tk():
                 gpu_lbl.config(text='🎮 显卡渲染：%s' % info)
             else:
                 gpu_lbl.config(text='⚠ 显卡不可用，使用 CPU 渲染')
+        z = state.get('zoom')
+        if z is not None:
+            # 放大预览中：只更新放大主人图，网格卡片被遮住不用重绘
+            if z.get('kind') == 'pkg':
+                try:
+                    zrkey = (bw, bh, anchor, with_ui, state.get('orient', 'portrait'))
+                    if z.get('rkey') != zrkey or z.get('rend') is None:
+                        _zoom_make_pkg_rend(z, pkg, zrkey, bw, bh, anchor, with_ui)
+                    z['master'] = z['rend'].render(name, t)
+                    z['state_name'] = name
+                    z['t'] = t
+                    _zoom_redraw()
+                    st = z.setdefault('_stats', [0, 0.0, 0.0])
+                    st[0] += 1
+                    st[1] += time.monotonic() - frame_start
+                except Exception:
+                    pass
+            cost = time.monotonic() - frame_start
+            target_ms = 16 if state.get('gpu_available') else 33
+            if state.get('playing'):
+                state['after_id'] = root.after(max(1, int(target_ms - cost * 1000)), _tick_play)
+            return
         for c in list(cells):
             try:
                 if c.get('rkey') != rkey or c.get('rend') is None:
@@ -2280,7 +2813,11 @@ def run_gui_tk():
                 state['cur_state'] = name
                 if state.get('playing'):
                     state['t0'] = time.monotonic()
-                refresh()
+                if state.get('zoom') is not None:
+                    _zoom_apply_state(name)
+                    state['_zoom_state_dirty'] = True
+                else:
+                    refresh()
 
     def export_sheet():
         src = get_src()
@@ -2331,6 +2868,16 @@ def run_gui_tk():
             elif low.endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp')):
                 load_image_file(p)
         except Exception as e:
+            try:
+                import time as _time
+                _lp = os.path.expanduser('~/Library/Logs/壁纸机型模拟器.log')
+                os.makedirs(os.path.dirname(_lp), exist_ok=True)
+                with open(_lp, 'a', encoding='utf-8') as _lf:
+                    _lf.write('[%s] %s: %r\n' % (_time.strftime('%Y-%m-%d %H:%M:%S'), p, e))
+                    import traceback as _tb
+                    _tb.print_exc(file=_lf)
+            except Exception:
+                pass
             messagebox.showerror('打开失败', str(e))
 
     def _on_drop(files):
@@ -2358,9 +2905,346 @@ def run_gui_tk():
         except Exception:
             pass
 
+    # ---- macOS 自动化测试钩子（只在设置环境变量时生效，不影响正常使用）
+    _mac_pkg = os.environ.get('WALLSIM_MAC_TEST_PKG')
+    if _mac_pkg:
+        root.after(500, lambda: _handle_dropped(_mac_pkg))
+    if os.environ.get('WALLSIM_MAC_TEST_TAB'):
+        _want_tab = os.environ.get('WALLSIM_MAC_TEST_TAB')
+        root.after(1300, lambda: show_tab(_want_tab, clear_other=True))
+    if os.environ.get('WALLSIM_MAC_TEST_ORIENT') in ('portrait', 'landscape'):
+        _want_orient = os.environ.get('WALLSIM_MAC_TEST_ORIENT')
+        root.after(1800, lambda: set_orient(_want_orient))
+    if os.environ.get('WALLSIM_MAC_TEST_IPAD_PICK') == '1':
+        def _pick_ipad_test():
+            try:
+                for k in range(n_iph, min(n_iph + 3, n_iph + n_ipad)):
+                    dev_vars[k].set(True)
+                refresh()
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        root.after(2200, _pick_ipad_test)
+    if os.environ.get('WALLSIM_MAC_TEST_PLAY') == '1':
+        root.after(1500, toggle_play)
+    if os.environ.get('WALLSIM_MAC_TEST_SCROLL') == '1':
+        def _test_scroll():
+            try:
+                import types as _types
+                before = cv.yview()
+                for _ in range(3):
+                    mouse_wheel(_types.SimpleNamespace(delta=-1))
+                root.update_idletasks()
+                after = cv.yview()
+                lb = iph_canvas.yview()
+                for _ in range(3):
+                    iph_canvas.yview_scroll(_wheel_scroll_units(-1, 1), 'units')
+                root.update_idletasks()
+                la = iph_canvas.yview()
+                with open('/tmp/wallsim_scroll_result.log', 'w', encoding='utf-8') as _sf:
+                    _sf.write('scroll_right=%s->%s\nscroll_left=%s->%s\n' % (before, after, lb, la))
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        root.after(3000, _test_scroll)
+
+    # ---- macOS 放大预览自动化测试钩子（WALLSIM_MAC_TEST_ZOOM_STEPS）
+    _zsteps = os.environ.get('WALLSIM_MAC_TEST_ZOOM_STEPS')
+    if _zsteps:
+        import subprocess as _sp
+        _zlog_path = os.environ.get('WALLSIM_MAC_TEST_ZOOM_LOG', '/tmp/wallsim_zoom_test.log')
+
+        def _zlog(msg):
+            try:
+                with open(_zlog_path, 'a', encoding='utf-8') as _zf:
+                    _zf.write(msg + '\n')
+            except Exception:
+                pass
+
+        def _zstate_str():
+            _sv = ''
+            try:
+                _cur = state.get('src')
+                _m = None
+                if state.get('states') and _cur is not None:
+                    for _k, _v in state['states'].items():
+                        if _v is _cur:
+                            _m = _k
+                _sv = ' var=%s src=%s ov=%s/%s yview=%s' % (
+                state_var.get(), _m,
+                zoom_overlay.winfo_manager() if zoom_overlay.winfo_exists() else 'gone',
+                zoom_overlay.winfo_ismapped() if zoom_overlay.winfo_exists() else 'gone',
+                tuple(round(v, 3) for v in cv.yview()))
+            except Exception:
+                pass
+            z = state.get('zoom')
+            if z is None:
+                return 'zoom=None' + _sv
+            st = z.get('_stats') or [0, 0.0, 0.0]
+            return ('zoom=on dev=%s kind=%s scale=%.3f ox=%.1f oy=%.1f tw=%d TH=%d vw=%d vh=%d gpu=%s state=%s frames=%d avg_ms=%.1f' % (
+                z['dev'][0], z['kind'], z['scale'], z['ox'], z['oy'], z['tw'], z['TH'],
+                z.get('vw', 0), z.get('vh', 0), z.get('rend_gpu'), z.get('state_name'),
+                st[0], (st[1] / st[0] * 1000.0) if st[0] else 0.0)) + _sv
+
+        def _zfind_cell(want):
+            want = (want or '1').strip().lower()
+            idx = 0
+            if want not in ('1', 'first'):
+                for k, c in enumerate(cells):
+                    if want == str(k) or want == str(k + 1) or want in c['dev'][0].lower():
+                        idx = k
+                        break
+            return min(idx, len(cells) - 1)
+
+        def _zrun_step(tok):
+            tok = tok.strip()
+            if not tok:
+                return
+            if tok.startswith('enter'):
+                parts = tok.split(':', 1)
+                want = parts[1].strip() if len(parts) > 1 else '1'
+                if not cells:
+                    _zlog('enter skipped: no cells')
+                    return
+                idx = _zfind_cell(want)
+                c = cells[idx]
+                _t0 = time.monotonic()
+                enter_zoom(c.get('di', idx), c['dev'], c.get('spec', ''))
+                _zlog('enter[%s] cost_ms=%.0f  %s' % (c['dev'][0], (time.monotonic() - _t0) * 1000.0, _zstate_str()))
+            elif tok.startswith('clickcard'):
+                parts = tok.split(':', 1)
+                want = parts[1].strip() if len(parts) > 1 else '1'
+                if not cells:
+                    _zlog('clickcard skipped: no cells')
+                    return
+                idx = _zfind_cell(want)
+                c = cells[idx]
+                class _E:
+                    pass
+                e1 = _E()
+                e1.x_root = 500
+                e1.y_root = 400
+                _zoom_cell_down(e1, c.get('di', idx), c['dev'], c.get('spec', ''))
+                e2 = _E()
+                e2.x_root = 502
+                e2.y_root = 401
+                _zoom_cell_up(e2)
+                _zlog('clickcard[%s]  %s' % (c['dev'][0], _zstate_str()))
+            elif tok.startswith('wheel:'):
+                body = tok.split(':', 1)[1]
+                fx, fy = 0.5, 0.5
+                if '@' in body:
+                    body, fp = body.split('@', 1)
+                    try:
+                        fx, fy = [float(v) for v in fp.split(',')]
+                    except Exception:
+                        pass
+                n = int(float(body))
+                vw = zoom_canvas.winfo_width()
+                vh = zoom_canvas.winfo_height()
+                _t0 = time.monotonic()
+                _zoom_scale_apply(vw * fx, vh * fy, n)
+                _zlog('wheel %d cost_ms=%.0f  %s' % (n, (time.monotonic() - _t0) * 1000.0, _zstate_str()))
+            elif tok.startswith('pan:'):
+                dx, dy = [float(v) for v in tok.split(':', 1)[1].split(',')]
+                z = state.get('zoom')
+                if z is not None:
+                    z['ox'] += dx
+                    z['oy'] += dy
+                    _zoom_clamp(z, zoom_canvas.winfo_width(), zoom_canvas.winfo_height())
+                    _zoom_redraw()
+                _zlog('pan %s  %s' % (tok, _zstate_str()))
+            elif tok.startswith('drag:'):
+                # 走真实的按下-拖动-松开处理函数
+                dx, dy = [float(v) for v in tok.split(':', 1)[1].split(',')]
+
+                class _D:
+                    pass
+                z = state.get('zoom')
+                if z is not None:
+                    p1 = _D()
+                    p1.x_root, p1.y_root = 600.0, 500.0
+                    _zoom_on_press(p1)
+                    p2 = _D()
+                    p2.x_root, p2.y_root = 600.0 + dx, 500.0 + dy
+                    _zoom_on_drag(p2)
+                    _zoom_on_release(p2)
+                _zlog('drag %s  %s' % (tok, _zstate_str()))
+            elif tok == 'dbl':
+                _zoom_reset()
+                _zlog('dbl  %s' % _zstate_str())
+            elif tok.startswith('state:'):
+                nm = tok.split(':', 1)[1].strip()
+                state_var.set(nm)
+                on_state_change()
+                _zlog('state %s  %s' % (nm, _zstate_str()))
+            elif tok == 'play':
+                toggle_play()
+                _zlog('play  %s' % _zstate_str())
+            elif tok == 'pause':
+                if state.get('playing'):
+                    toggle_play()
+                _zlog('pause  %s' % _zstate_str())
+            elif tok == 'esc':
+                _on_escape()
+                _zlog('esc  %s' % _zstate_str())
+            elif tok == 'close':
+                zoom_close_btn.invoke()
+                _zlog('close  %s' % _zstate_str())
+            elif tok.startswith('shot:'):
+                pth = tok.split(':', 1)[1]
+                _zlog('shot %s  %s' % (pth, _zstate_str()))
+                try:
+                    _sp.run(['/usr/sbin/screencapture', '-x', pth], timeout=10)
+                except Exception as _se:
+                    _zlog('shot fail %r' % (_se,))
+            elif tok.startswith('evwheel:'):
+                d = int(float(tok.split(':', 1)[1]))
+                vw = zoom_canvas.winfo_width()
+                vh = zoom_canvas.winfo_height()
+                try:
+                    zoom_canvas.event_generate('<MouseWheel>', x=int(vw * 0.5), y=int(vh * 0.4), delta=d)
+                    root.update_idletasks()
+                except Exception as ex:
+                    _zlog('evwheel err %r' % (ex,))
+                _zlog('evwheel %d  %s' % (d, _zstate_str()))
+            elif tok.startswith('evtouchpad:'):
+                dy = int(float(tok.split(':', 1)[1]))
+                vw = zoom_canvas.winfo_width()
+                vh = zoom_canvas.winfo_height()
+                try:
+                    zoom_canvas.event_generate('<TouchpadScroll>', x=int(vw * 0.5), y=int(vh * 0.5),
+                                               delta=dy & 0xffff)
+                    root.update_idletasks()
+                except Exception as ex:
+                    _zlog('evtouchpad err %r' % (ex,))
+                _zlog('evtouchpad %d  %s' % (dy, _zstate_str()))
+            elif tok == 'evdbl':
+                vw = zoom_canvas.winfo_width()
+                vh = zoom_canvas.winfo_height()
+                try:
+                    zoom_canvas.event_generate('<Double-Button-1>', x=int(vw * 0.5), y=int(vh * 0.5))
+                    root.update_idletasks()
+                except Exception as ex:
+                    _zlog('evdbl err %r' % (ex,))
+                _zlog('evdbl  %s' % _zstate_str())
+            elif tok.startswith('resize:'):
+                wh = tok.split(':', 1)[1]
+                try:
+                    root.geometry(wh)
+                    root.update_idletasks()
+                except Exception as ex:
+                    _zlog('resize err %r' % (ex,))
+                _zlog('resize %s  %s' % (wh, _zstate_str()))
+            elif tok.startswith('gscroll:'):
+                import types as _types
+                n = int(float(tok.split(':', 1)[1]))
+                for _ in range(abs(n)):
+                    mouse_wheel(_types.SimpleNamespace(delta=-1 if n > 0 else 1))
+                root.update_idletasks()
+                _zlog('gscroll %d  %s' % (n, _zstate_str()))
+            elif tok.startswith('all:'):
+                which = tok.split(':', 1)[1].strip()
+                try:
+                    (btn_ipad_all if which == 'ipad' else btn_all).invoke()
+                except Exception:
+                    pass
+                _zlog('all %s cells=%d  %s' % (which, len(cells), _zstate_str()))
+            elif tok == 'upd':
+                try:
+                    root.update_idletasks()
+                    root.update()
+                except Exception:
+                    pass
+                _zlog('upd  %s' % _zstate_str())
+            elif tok.startswith('log:'):
+                _zlog(tok.split(':', 1)[1] + '  ' + _zstate_str())
+            elif tok == 'quit':
+                _zlog('quit')
+                try:
+                    _stop_play()
+                except Exception:
+                    pass
+                root.after(150, root.destroy)
+            else:
+                _zlog('unknown step %r' % tok)
+
+        def _zrun_script():
+            try:
+                items = []
+                for raw in _zsteps.split(';'):
+                    raw = raw.strip()
+                    if not raw:
+                        continue
+                    delay = 250
+                    if raw.startswith('wait:'):
+                        items.append((int(float(raw.split(':', 1)[1])), None))
+                        continue
+                    if raw.startswith('@'):
+                        head, _sep, rest = raw.partition(' ')
+                        try:
+                            delay = int(float(head[1:]))
+                        except Exception:
+                            delay = 250
+                        raw = rest.strip()
+                    items.append((delay, raw))
+
+                def _next(i):
+                    if i >= len(items):
+                        _zlog('script done')
+                        return
+                    delay, tok = items[i]
+                    if tok is None:
+                        root.after(max(1, delay), lambda: _next(i + 1))
+                        return
+
+                    def _go():
+                        try:
+                            _zrun_step(tok)
+                        except Exception:
+                            import traceback
+                            _zlog('step error (%s): %s' % (tok, traceback.format_exc().replace('\n', ' | ')))
+                        root.after(1, lambda: _next(i + 1))
+                    root.after(max(1, delay), _go)
+                root.after(2400, lambda: _next(0))
+            except Exception:
+                import traceback
+                _zlog('script parse error: ' + traceback.format_exc())
+        _zrun_script()
+
+    _mac_log = os.environ.get('WALLSIM_MAC_TEST_LOG')
+    if _mac_log:
+        def _mac_dump_log():
+            try:
+                with open(_mac_log, 'w', encoding='utf-8') as _f:
+                    _f.write('src=%s\n' % state.get('src_name'))
+                    _f.write('gpu=%s\n' % gpu_lbl.cget('text'))
+                    _f.write('play=%s\n' % state.get('playing'))
+                    _f.write('cells=%d\n' % len(cells))
+                    _f.write('btn=%s\n' % play_btn.cget('text'))
+                    _f.write('stat=%s\n' % stat_lbl.cget('text'))
+                    _f.write('orient=%s\n' % state.get('orient'))
+                    _f.write('dnd=%s\n' % (TkinterDnD is not None and hasattr(root, 'drop_target_register')))
+                    _f.write('zoom=%s\n' % _zdump_zoom())
+                    try:
+                        _f.write('geom=%d,%d,%d,%d\n' % (root.winfo_rootx(), root.winfo_rooty(), root.winfo_width(), root.winfo_height()))
+                    except Exception:
+                        pass
+            except Exception as _e:
+                pass
+            root.after(1200, _mac_dump_log)
+        root.after(3200, _mac_dump_log)
+
     # 启动时不自动加载任何壁纸，保持空状态等用户拖入或打开
     root.mainloop()
-    return 0
+    # pyglet 隐藏 GL 窗口在解释器退出阶段的析构顺序问题，在 macOS 上用过显卡渲染后
+    # 正常退出时可能触发段错误（系统弹“意外退出”）；这里刷完输出直接结束进程。
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except Exception:
+        pass
+    os._exit(0)
 
 
 # ---------------------------------------------------------------- GUI（GPU 直绘主界面）
@@ -3072,6 +3956,16 @@ def run_gui_direct():
             elif low.endswith(('.png', '.jpg', '.jpeg', '.webp', '.bmp')):
                 load_image_file(p)
         except Exception as e:
+            try:
+                import time as _time
+                _lp = os.path.expanduser('~/Library/Logs/壁纸机型模拟器.log')
+                os.makedirs(os.path.dirname(_lp), exist_ok=True)
+                with open(_lp, 'a', encoding='utf-8') as _lf:
+                    _lf.write('[%s] %s: %r\n' % (_time.strftime('%Y-%m-%d %H:%M:%S'), p, e))
+                    import traceback as _tb
+                    _tb.print_exc(file=_lf)
+            except Exception:
+                pass
             messagebox.showerror('打开失败', str(e))
 
     def _on_drop(files):

@@ -27,14 +27,14 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.0.0`）。
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.1.0`）。
 
 ### Windows
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 完整版（单文件） | [`WallpaperSimulator-v1.0.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`WallpaperSimulator-v1.0.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器.exe`，启动更快 |
+| 完整版（单文件） | [`WallpaperSimulator-v1.1.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器.exe`，启动更快 |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -42,7 +42,7 @@
 
 ### macOS（Apple Silicon）
 
-- [`WallpaperSimulator-v1.0.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-macOS-arm64.zip)
+- [`WallpaperSimulator-v1.1.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-macOS-arm64.zip)
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -52,7 +52,21 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ### 文件校验
 
-`v1.0.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+`v1.1.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+
+## 更新日志
+
+### v1.1.0（Windows + macOS）
+
+- **新增「单机型放大预览」**：在网格里点击任意机型卡片即可放大查看单机型细节（按原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角「× 退出放大」返回；放大状态下也能切换状态帧、播放动画。Windows 版与 macOS 版均已支持。
+- **macOS 版打开加密 `.tendiex` 的报错提示更清楚**：以前输错密码或文件损坏时可能弹出难以理解的 `Error -3 while decompressing data: incorrect header check`；现在统一提示「密码不正确，请重新输入」，并允许重新输入。打开文件出错时还会把详细信息写入日志 `~/Library/Logs/壁纸机型模拟器.log`，方便反馈问题。
+- **macOS 版同步更新**：macOS 源码、使用说明与 Windows 版同步至同一版本，重新打包 `WallpaperSimulator-v1.1.0-macOS-arm64.zip`。
+- **Windows 版重新打包**：单文件版 `WallpaperSimulator-v1.1.0-Windows-x64.exe` 与快速版 `WallpaperSimulator-v1.1.0-Windows-x64-fast.zip` 均基于最新源码构建，包含放大预览功能。
+- 下载文件名中的版本号由 `v1.0.0` 更新为 `v1.1.0`，`SHA256SUMS.txt` 同步更新。
+
+### v1.0.0
+
+- 首个公开版本：68 款 iPhone / iPad 机型多机型预览、横竖屏切换、`.tendies` / `.tendiex` 三态与动画预览、锁屏叠加、对比图导出。
 
 ## 使用方法
 
