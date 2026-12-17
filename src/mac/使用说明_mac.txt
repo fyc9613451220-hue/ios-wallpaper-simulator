@@ -1,0 +1,32 @@
+壁纸机型模拟器 —— macOS 版打包/使用说明
+==========================================
+
+说明：macOS 的 .app 必须在 macOS 系统上用 PyInstaller 打包，Windows 上无法直接交叉编译。
+这个套件已经带了 macOS 适配好的源码和一键打包脚本；在你的 MacBook（M2 也可以）上跑一遍即可得到 .app。
+
+一、准备（只需一次）
+1. 打开 https://www.python.org/downloads/macos/
+   下载并安装 Python 3.12 或 3.13 的 macOS 64-bit universal2 安装包（安装时保持默认勾选）。
+   注意：不要用 Xcode 命令行工具自带的 python3，那个通常没有 tkinter。
+
+二、打包
+1. 把整个文件夹解压到任意位置（例如桌面）。
+2. 打开「终端」，输入 cd 加一个空格，把解压出来的文件夹拖进终端窗口，按回车。
+3. 依次输入并回车：
+   chmod +x build_mac.command
+   bash build_mac.command
+4. 等待约 2～5 分钟。成功后终端最后会显示：
+   dist_mac/壁纸机型模拟器.app
+5. 打开 dist_mac 文件夹，把「壁纸机型模拟器.app」拖到“应用程序”即可（也可以直接双击运行）。
+   第一次打开若提示“无法验证开发者”：右键点 .app → 打开 → 仍要打开；或到 系统设置 → 隐私与安全性 里点“仍要打开”。
+
+三、Mac 版功能
+- 和 Windows 版一样：38 款 iPhone + 30 款 iPad、横竖屏切换、.tendies / .tendiex 壁纸包、拖入文件、三态预览和动画播放。
+- 因为 Windows 版右侧的“窗口嵌入直绘”依赖 Windows 专用接口（SetParent / WM_DROPFILES），
+  Mac 版使用 Tk 控制面板 + pyglet 离屏 OpenGL 显卡缩略合成（不是纯 CPU 画图），功能完整，但界面布局和流畅度可能与 Windows 版略有差别。
+- 拖放依赖 tkinterdnd2 的 macOS 组件；如果拖入没反应，可以直接点左侧的“打开 .tendies / .tendiex 包”或“打开预览图片”。
+
+四、注意
+- 这个 .app 是本机临时签名（未做 Apple 公证）的测试版，只适合自己用；如果打开闪退，把终端里的报错截图或“崩溃报告”发给豆包。
+- 打包出来的 .app 是当前芯片架构（M 系列为 arm64）。同一台 Mac 上运行不需要再装 Python。
+- 本次适配和打包脚本在 Windows 上完成了语法检查，但无法在 Windows 上真实运行 macOS 打包流程；首次在 Mac 上构建若遇到报错，直接截图发给豆包即可修。

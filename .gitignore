@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.venv_mac/
+
+# PyInstaller
+build/
+dist/
+build_mac/
+dist_mac/
+build_fast/
+dist_fast/
+*.spec
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

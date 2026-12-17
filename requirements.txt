@@ -1,0 +1,5 @@
+pillow
+pyglet
+tkinterdnd2
+pycryptodome
+pyinstaller
