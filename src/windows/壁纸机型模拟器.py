@@ -832,10 +832,11 @@ def render_tendies_frame(pkg, state='Locked', t=0.0):
 class ThumbRenderer:
     """按单个机型的缩略图尺寸直接渲染动画帧（不调用显卡，纯 CPU PIL）：
     静态图层一次性预合成为背景块，动态图层逐帧用缓存小图叠加。"""
-    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH):
+    def __init__(self, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False):
         self.pkg = pkg
         self.dev = dev
         self.TH = TH
+        self.prefer_orig = bool(prefer_orig)   # 放大预览：直接用原图，避免把 1x 缓存再放大糊掉
         W, H, top = dev[1], dev[2], dev[4]
         self.tw = tw = round(W * TH / H)
         s = max(W / bw, H / bh)
@@ -863,7 +864,9 @@ class ThumbRenderer:
         if im is not None:
             return im
         pkg = self.pkg
-        src = pkg['resized'].get((asset, fw, fh))
+        src = None
+        if not self.prefer_orig:
+            src = pkg['resized'].get((asset, fw, fh))
         if src is None:
             best = None
             br = 1.35
@@ -1319,10 +1322,10 @@ def gl_draw_tex(ctx, tex, x, y, w, h, opacity=1.0, rot=0.0, flip=0,
 class GpuDirectDevice:
     """单机型 GPU 直绘：整帧在显存 FBO 里合成，再把 FBO 贴图直接画到窗口，
     全程不回读 CPU、不经过 PIL/Tk 图片。"""
-    def __init__(self, ctx, pkg, dev, bw, bh, anchor, with_ui, TH):
+    def __init__(self, ctx, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False, mipmap=False):
         self.ctx = ctx
         self.pkg = pkg
-        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH)
+        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=prefer_orig)
         self.x0 = self.cpu.x0
         self.y0 = self.cpu.y0
         self.kx = self.cpu.kx
@@ -1330,6 +1333,7 @@ class GpuDirectDevice:
         self.base_h = self.cpu.base_h
         self.tw = self.cpu.tw
         self.TH = TH
+        self.mipmap = bool(mipmap)
         self._textures = []
         self._state_cache = {}
         self._closed = False
@@ -1345,7 +1349,8 @@ class GpuDirectDevice:
         tex = GL.GLuint()
         GL.glGenTextures(1, ctypes.byref(tex))
         GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
-        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER,
+                           GL.GL_LINEAR_MIPMAP_LINEAR if self.mipmap else GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
@@ -1426,6 +1431,9 @@ class GpuDirectDevice:
         if self._ui_tex is not None:
             gl_draw_tex(ctx, self._ui_tex, 0, 0, tw, TH)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        if self.mipmap:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.fbo_tex)
+            GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
 
     def draw_window(self, x, y, state, t, vw, vh):
         """先把该机型合成到显存 FBO，再带着圆角蒙版直接贴到窗口（左上角 x,y）。"""
@@ -2372,7 +2380,9 @@ def run_gui_direct():
     state = dict(src=None, src_name='（未载入）', states=None, cur_state='Locked',
                  base_w=402, base_h=874, parsed=None, playing=False, t0=0.0,
                  orient='portrait', t_frozen=0.0, dirty=True, scroll=0.0, scroll_target=0.0,
-                 content_h=0.0, drag=None, prev_down=False, frames=0)
+                 content_h=0.0, drag=None, prev_down=False, frames=0,
+                 zoom=None, press=None, press_moved=False, prev_esc=False,
+                 mouse=(0, 0, False), zoom_hover_close=False, zoom_last_click=None)
     _default_iphone_names = {
         'iPhone 18 Pro Max (6.9″)', 'iPhone 18 Pro (6.3″)',
         'iPhone 17 Pro Max (6.9″)', 'iPhone 17 Pro (6.3″)', 'iPhone 17 (6.3″)',
@@ -2397,7 +2407,7 @@ def run_gui_direct():
     RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
     src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=290)
     src_lbl.pack(anchor='w', pady=(6, 2))
-    ttk.Label(left, text='💡 .tendies / .tendiex / 图片可直接拖进窗口打开', style='Sub.TLabel', wraplength=290).pack(anchor='w', pady=(0, 6))
+    ttk.Label(left, text='💡 拖入 .tendies / .tendiex / 图片即可打开\n🔍 点击机型卡片可放大预览（滚轮缩放）', style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(0, 6))
 
     st_frame = ttk.Frame(left, style='Panel.TFrame')
     st_frame.pack(fill='x', pady=(2, 6))
@@ -2621,8 +2631,21 @@ def run_gui_direct():
     user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
     user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     user32.ScreenToClient.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+    user32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
     user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
     user32.GetAsyncKeyState.restype = ctypes.c_short
+    user32.GetForegroundWindow.restype = wintypes.HWND
+    user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    _my_pid = os.getpid()
+
+    def app_focused():
+        try:
+            fg = user32.GetForegroundWindow()
+            pid_w = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(pid_w))
+            return int(pid_w.value) == _my_pid
+        except Exception:
+            return False
 
     rc = wintypes.RECT()
     user32.GetClientRect(fh, ctypes.byref(rc))
@@ -2645,6 +2668,8 @@ def run_gui_direct():
     gpu_lbl.config(text='🎮 显卡直绘：%s（OpenGL 直绘，无回读）' % gl_ctx['renderer'])
 
     label_cache = {}
+    chip_cache = {}
+    zoom_label_cache = {}
     img_tex_cache = {}
     ui_thumb_cache = {}
     mask_thumb_cache = {}
@@ -2692,6 +2717,217 @@ def run_gui_direct():
             row_items.append(c)
         _flush(row_items, row, row_w)
         state['content_h'] = (row + 1) * ROW_H + 10.0
+
+    # ---------------- 放大预览（点击机型卡片进入，滚轮缩放 / 拖动平移） ----------------
+    ZOOM_MAX = 3.0
+    ZOOM_TOP = 56.0
+    ZOOM_BOTTOM = 44.0
+
+    def zoom_render_th(dev, bw, bh):
+        """放大预览的渲染高度：给约 2.8 倍原画分辨率（上限 2400），放大到 3× 仍接近 1:1 清晰。"""
+        _n, W, H, _sc, _top = dev
+        s = max(W / float(bw), H / float(bh))
+        cw = W / s
+        th = 2.8 * cw * H / W
+        return int(round(max(480.0, min(2400.0, th))))
+
+    def zoom_metrics(z):
+        avail_h = max(120.0, gl_h - ZOOM_TOP - ZOOM_BOTTOM - 20.0)
+        avail_w = max(120.0, gl_w - 96.0)
+        fit_h = min(avail_h, avail_w * z['TH'] / float(z['tw']))
+        fit_w = fit_h * z['tw'] / float(z['TH'])
+        return fit_w, fit_h, gl_w / 2.0, ZOOM_TOP + 10.0 + avail_h / 2.0
+
+    def zoom_clamp(z):
+        fit_w, fit_h, _cfx, _cfy = zoom_metrics(z)
+        dw = fit_w * z['scale']
+        dh = fit_h * z['scale']
+        view_h = max(60.0, gl_h - ZOOM_TOP - ZOOM_BOTTOM)
+        max_ox = max(0.0, (dw - gl_w) / 2.0)
+        max_oy = max(0.0, (dh - view_h) / 2.0)
+        z['ox'] = max(-max_ox, min(max_ox, z['ox']))
+        z['oy'] = max(-max_oy, min(max_oy, z['oy']))
+
+    def apply_zoom_scroll(mx, my, steps):
+        z = state.get('zoom')
+        if z is None:
+            return False
+        old = z['scale']
+        new = max(1.0, min(ZOOM_MAX, old * (1.18 ** steps)))
+        if abs(new - old) < 1e-4:
+            return True
+        fit_w, fit_h, cfx, cfy = zoom_metrics(z)
+        cx0 = cfx + z['ox']
+        cy0 = cfy + z['oy']
+        ow, oh = fit_w * old, fit_h * old
+        u = (mx - (cx0 - ow / 2.0)) / max(1.0, ow)
+        v = (my - (cy0 - oh / 2.0)) / max(1.0, oh)
+        nw, nh = fit_w * new, fit_h * new
+        z['scale'] = new
+        z['ox'] = (mx - u * nw + nw / 2.0) - cfx
+        z['oy'] = (my - v * nh + nh / 2.0) - cfy
+        if new <= 1.0001:
+            z['ox'] = 0.0
+            z['oy'] = 0.0
+        zoom_clamp(z)
+        state['dirty'] = True
+        return True
+
+    def close_zoom():
+        z = state.get('zoom')
+        if z is None:
+            return
+        state['zoom'] = None
+        state['zoom_hover_close'] = False
+        state['zoom_last_click'] = None
+        try:
+            if z.get('rend') is not None:
+                z['rend'].close()
+        except Exception:
+            pass
+        try:
+            if z.get('tex'):
+                gl_del_tex(z['tex'])
+        except Exception:
+            pass
+        for tex, _w, _h in zoom_label_cache.values():
+            try:
+                gl_del_tex(tex)
+            except Exception:
+                pass
+        zoom_label_cache.clear()
+        state['dirty'] = True
+
+    def zoom_hint_label(text):
+        key = (text, 11)
+        rec = zoom_label_cache.get(key)
+        if rec is not None:
+            return rec
+        try:
+            font = ImageFont.truetype(F_CN, 11)
+        except Exception:
+            font = ImageFont.load_default()
+        bbox = ImageDraw.Draw(Image.new('RGBA', (8, 8))).textbbox((0, 0), text, font=font)
+        w = max(1, bbox[2] - bbox[0] + 4)
+        h = max(1, bbox[3] - bbox[1] + 4)
+        im = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        ImageDraw.Draw(im).text((2 - bbox[0], 2 - bbox[1]), text, font=font, fill=SUB_RGBA)
+        tex = _gl_make_tex(gl_ctx, im)
+        rec = (tex, w, h)
+        zoom_label_cache[key] = rec
+        return rec
+
+    def make_chip(text, size=11, bold=True, fg=FG_RGBA, bg=(38, 44, 60, 240), pad_x=12, pad_y=7,
+                  radius=14, border=None):
+        key = (text, size, bold, fg, bg, pad_x, pad_y, radius, border)
+        rec = chip_cache.get(key)
+        if rec is not None:
+            return rec
+        try:
+            font = ImageFont.truetype(F_CNB if bold else F_CN, size)
+        except Exception:
+            font = ImageFont.load_default()
+        bbox = ImageDraw.Draw(Image.new('RGBA', (8, 8))).textbbox((0, 0), text, font=font)
+        tw_ = max(1, bbox[2] - bbox[0])
+        th_ = max(1, bbox[3] - bbox[1])
+        w = tw_ + pad_x * 2 + 2
+        h = th_ + pad_y * 2 + 2
+        im = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+        d = ImageDraw.Draw(im)
+        d.rounded_rectangle([0, 0, w - 1, h - 1], radius=min(radius, h // 2), fill=bg,
+                            outline=border, width=1 if border else 0)
+        d.text((pad_x + 1 - bbox[0], pad_y + 1 - bbox[1]), text, font=font, fill=fg)
+        tex = _gl_make_tex(gl_ctx, im)
+        rec = (tex, w, h)
+        chip_cache[key] = rec
+        return rec
+
+    def zoom_close_btn():
+        hover = bool(state.get('zoom_hover_close'))
+        rec = make_chip('× 退出放大 (Esc)', 11, True, (244, 247, 253, 255),
+                        bg=(64, 96, 168, 245) if hover else (38, 44, 60, 240),
+                        pad_x=12, pad_y=7, radius=15,
+                        border=(124, 162, 244, 255) if hover else (72, 82, 108, 255))
+        _tex, w, h = rec
+        x = gl_w - w - 18.0
+        y = 11.0
+        return rec, (x, y, float(w), float(h))
+
+    def zoom_hit_close(mx, my):
+        if state.get('zoom') is None:
+            return False
+        _rec, (bx, by, bw_, bh_) = zoom_close_btn()
+        return bx <= mx <= bx + bw_ and by <= my <= by + bh_
+
+    def cell_at(mx, my):
+        sy = my + state['scroll']
+        for c in cells:
+            half = max(c['tw'], c['title'][1], c['spec'][1]) / 2.0 + 10.0
+            if (c['cx'] - half <= mx <= c['cx'] + half and
+                    c['y'] <= sy <= c['y'] + 54.0 + c['TH'] + 6.0):
+                return c
+        return None
+
+    def enter_zoom(idx):
+        cell = None
+        for c in cells:
+            if c.get('idx') == idx:
+                cell = c
+                break
+        if cell is None:
+            return
+        close_zoom()
+        dev = cell['dev']
+        bw, bh = state['base_w'], state['base_h']
+        zth = zoom_render_th(dev, bw, bh)
+        pkg = state.get('parsed')
+        z = dict(idx=idx, dev=dev, kind='pkg' if pkg is not None else 'img',
+                 scale=1.0, ox=0.0, oy=0.0, rend=None, tex=None, tw=cell['tw'], TH=cell['TH'])
+        if pkg is not None:
+            rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor_var.get(),
+                                   bool(ui_var.get()), zth, prefer_orig=True, mipmap=True)
+            z.update(rend=rend, tw=rend.tw, TH=rend.TH)
+        else:
+            src = state['src']
+            im = fast_thumb(src, bw, bh, dev, anchor_var.get(), bool(ui_var.get()), zth)
+            tex = _gl_make_tex(gl_ctx, im)
+            z.update(tex=tex, tw=im.width, TH=im.height)
+        state['zoom'] = z
+        state['zoom_hover_close'] = False
+        state['zoom_last_click'] = None
+        zoom_clamp(z)
+        state['dirty'] = True
+
+    def handle_click_release(mx, my, inside):
+        pr = state.get('press')
+        state['press'] = None
+        if pr is None or state.get('press_moved'):
+            return
+        _mx0, _my0, t0_, kind = pr
+        if time.monotonic() - t0_ > 0.45:
+            return
+        z = state.get('zoom')
+        if z is not None:
+            if inside and zoom_hit_close(mx, my):
+                close_zoom()
+                return
+            now = time.monotonic()
+            last = state.get('zoom_last_click')
+            if (last is not None and now - last[0] < 0.4 and
+                    abs(mx - last[1]) < 10 and abs(my - last[2]) < 10):
+                z['scale'] = 1.0
+                z['ox'] = 0.0
+                z['oy'] = 0.0
+                zoom_clamp(z)
+                state['zoom_last_click'] = None
+                state['dirty'] = True
+            else:
+                state['zoom_last_click'] = (now, mx, my)
+            return
+        if inside and kind == 'content':
+            c = cell_at(mx, my)
+            if c is not None:
+                enter_zoom(c['idx'])
 
     def gl_del_tex(tex):
         try:
@@ -2777,6 +3013,7 @@ def run_gui_direct():
 
     def refresh(reset_scroll=False):
         nonlocal cells
+        close_zoom()
         src = state['src']
         if src is None:
             cells = []
@@ -2875,6 +3112,7 @@ def run_gui_direct():
 
     def load_image_file(path):
         nonlocal last_cfg
+        close_zoom()
         img = Image.open(path).convert('RGB')
         clear_img_cache()
         clear_gpu_cache()
@@ -2909,6 +3147,7 @@ def run_gui_direct():
 
     def load_tendies_file(p):
         nonlocal last_cfg
+        close_zoom()
         state['playing'] = False
         pw = os.environ.get('WALLSIM_TEST_TENDIEX_PW')
         while True:
@@ -3054,6 +3293,12 @@ def run_gui_direct():
 
     # pyglet 子窗口原生拖放事件（WM_DROPFILES）与滚轮事件
     def _on_gl_scroll(x, y, scroll_x, scroll_y):
+        if state.get('zoom') is not None:
+            ptc = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(ptc))
+            user32.ScreenToClient(gl_hwnd, ctypes.byref(ptc))
+            apply_zoom_scroll(float(ptc.x), float(ptc.y), scroll_y)
+            return
         maxs = max(0.0, state['content_h'] - gl_h)
         state['scroll_target'] = max(0.0, min(maxs, state['scroll_target'] - scroll_y * 90.0))
         state['dirty'] = True
@@ -3079,6 +3324,44 @@ def run_gui_direct():
         thumb_y = track_top + (track_h - thumb_h) * ratio
         return track_x, track_top, track_h, thumb_h, thumb_y
 
+    def draw_zoom_scene(t, cur_state):
+        z = state['zoom']
+        dev = z['dev']
+        # 放大后的设备画面（显卡离屏高分辨率渲染，放大到 3× 仍接近 1:1 像素）
+        fit_w, fit_h, cfx, cfy = zoom_metrics(z)
+        sc = z['scale']
+        dw = fit_w * sc
+        dh = fit_h * sc
+        dx = cfx + z['ox'] - dw / 2.0
+        dy = cfy + z['oy'] - dh / 2.0
+        if z['kind'] == 'pkg':
+            rend = z['rend']
+            rend._render_fbo(cur_state, t)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            GL.glViewport(0, 0, gl_w, gl_h)
+            GL.glUseProgram(gl_ctx['prog'])
+            GL.glBindVertexArray(gl_ctx['vao'])
+            GL.glUniform2f(gl_ctx['u_res'], float(gl_w), float(gl_h))
+            gl_draw_tex(gl_ctx, rend.fbo_tex, dx, dy, dw, dh, flip=1, use_mask=1, mask_tex=rend.mask_tex)
+        else:
+            gl_draw_tex(gl_ctx, z['tex'], dx, dy, dw, dh)
+        # 顶部标题栏（盖在放大图之上）
+        gl_draw_tex(gl_ctx, gl_ctx['white_tex'], 0, 0, gl_w, ZOOM_TOP, tint=(0.075, 0.082, 0.105, 1.0))
+        gl_draw_tex(gl_ctx, gl_ctx['white_tex'], 0, ZOOM_TOP - 1.0, gl_w, 1.0, tint=(1.0, 1.0, 1.0, 0.07))
+        ntex, nw, nh = make_label('放大预览  ·  ' + dev[0], 14, True, FG_RGBA)
+        gl_draw_tex(gl_ctx, ntex, 22, round((ZOOM_TOP - nh) / 2.0), nw, nh)
+        spec = '%d×%d pt @%dx' % (dev[1], dev[2], dev[3])
+        stex, sw, sh = make_label(spec, 10, False, GREEN_RGBA)
+        gl_draw_tex(gl_ctx, stex, 22 + nw + 10, round((ZOOM_TOP - sh) / 2.0) + 1, sw, sh)
+        (ctex, _cw, _ch), (bx, by, bw_, bh_) = zoom_close_btn()
+        gl_draw_tex(gl_ctx, ctex, bx, by, bw_, bh_)
+        # 底部提示栏
+        gl_draw_tex(gl_ctx, gl_ctx['white_tex'], 0, gl_h - ZOOM_BOTTOM, gl_w, ZOOM_BOTTOM, tint=(0.075, 0.082, 0.105, 1.0))
+        gl_draw_tex(gl_ctx, gl_ctx['white_tex'], 0, gl_h - ZOOM_BOTTOM, gl_w, 1.0, tint=(1.0, 1.0, 1.0, 0.07))
+        hint = '缩放 %.2f×（滚轮缩放 · 按住拖动平移 · 双击复位 · Esc 退出）' % sc
+        htex, hw, hh = zoom_hint_label(hint)
+        gl_draw_tex(gl_ctx, htex, round((gl_w - hw) / 2.0), round(gl_h - ZOOM_BOTTOM + (ZOOM_BOTTOM - hh) / 2.0), hw, hh)
+
     def draw_scene(t):
         gl_win.switch_to()
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
@@ -3095,6 +3378,13 @@ def run_gui_direct():
         GL.glBindVertexArray(gl_ctx['vao'])
 
         cur_state = state_var.get() if state_var.get() in ('Locked', 'Unlock', 'Sleep') else 'Locked'
+        if state.get('zoom') is not None:
+            draw_zoom_scene(t, cur_state)
+            gl_win.flip()
+            state['frames'] += 1
+            if _collect_stats:
+                frame_times.append(time.monotonic())
+            return
         if cells:
             row_top = 10.0 - state['scroll']
             for c in cells:
@@ -3158,6 +3448,8 @@ def run_gui_direct():
             maxs = max(0.0, state['content_h'] - gl_h)
             state['scroll'] = max(0.0, min(state['scroll'], maxs))
             state['scroll_target'] = max(0.0, min(state['scroll_target'], maxs))
+            if state.get('zoom') is not None:
+                zoom_clamp(state['zoom'])
             state['dirty'] = True
 
         try:
@@ -3170,30 +3462,65 @@ def run_gui_direct():
         user32.ScreenToClient(gl_hwnd, ctypes.byref(pt))
         mx, my = pt.x, pt.y
         inside = (0 <= mx < gl_w and 0 <= my < gl_h)
+        state['mouse'] = (mx, my, inside)
         down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
-        if down and not state['prev_down'] and inside:
-            if mx >= gl_w - 16 and scrollbar_info() is not None:
-                tx, tt, th, thumb_h, ty = scrollbar_info()
-                if ty <= my <= ty + thumb_h:
-                    state['drag'] = ('bar', my - ty)
-                else:
-                    ratio = (my - tt - thumb_h / 2.0) / max(1.0, th - thumb_h)
-                    ratio = max(0.0, min(1.0, ratio))
-                    v = ratio * max(0.0, state['content_h'] - gl_h)
-                    state['scroll'] = v
-                    state['scroll_target'] = v
-                    state['drag'] = ('bar', my - (tt + ratio * (th - thumb_h)))
+        zoom_on = state.get('zoom') is not None
+        if zoom_on:
+            hv = inside and zoom_hit_close(mx, my)
+            if bool(state.get('zoom_hover_close')) != hv:
+                state['zoom_hover_close'] = hv
                 state['dirty'] = True
-            else:
-                state['drag'] = ('content', my, state['scroll_target'])
+        esc = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
+        if esc and not state.get('prev_esc') and zoom_on and app_focused():
+            close_zoom()
+            zoom_on = False
+        state['prev_esc'] = esc
+        if down and not state['prev_down']:
+            state['press'] = None
+            state['press_moved'] = False
+            if inside:
+                if zoom_on:
+                    nowp = time.monotonic()
+                    if zoom_hit_close(mx, my):
+                        state['press'] = (mx, my, nowp, 'close')
+                    else:
+                        state['press'] = (mx, my, nowp, 'zoom')
+                        state['drag'] = ('zoom', mx, my, state['zoom']['ox'], state['zoom']['oy'])
+                elif mx >= gl_w - 16 and scrollbar_info() is not None:
+                    tx, tt, th, thumb_h, ty = scrollbar_info()
+                    if ty <= my <= ty + thumb_h:
+                        state['drag'] = ('bar', my - ty)
+                    else:
+                        ratio = (my - tt - thumb_h / 2.0) / max(1.0, th - thumb_h)
+                        ratio = max(0.0, min(1.0, ratio))
+                        v = ratio * max(0.0, state['content_h'] - gl_h)
+                        state['scroll'] = v
+                        state['scroll_target'] = v
+                        state['drag'] = ('bar', my - (tt + ratio * (th - thumb_h)))
+                    state['press'] = (mx, my, time.monotonic(), 'bar')
+                    state['dirty'] = True
+                else:
+                    state['drag'] = ('content', my, state['scroll_target'])
+                    state['press'] = (mx, my, time.monotonic(), 'content')
         elif down and state.get('drag'):
             d = state['drag']
             maxs = max(0.0, state['content_h'] - gl_h)
-            if d[0] == 'content':
+            if d[0] == 'zoom':
+                z = state.get('zoom')
+                if z is not None:
+                    z['ox'] = d[3] + (mx - d[1])
+                    z['oy'] = d[4] + (my - d[2])
+                    zoom_clamp(z)
+                    if abs(mx - d[1]) > 4 or abs(my - d[2]) > 4:
+                        state['press_moved'] = True
+                    state['dirty'] = True
+            elif d[0] == 'content':
                 v = d[2] - (my - d[1])
                 v = max(0.0, min(maxs, v))
                 state['scroll'] = v
                 state['scroll_target'] = v
+                if abs(my - d[1]) > 4:
+                    state['press_moved'] = True
                 state['dirty'] = True
             elif d[0] == 'bar':
                 sb = scrollbar_info()
@@ -3205,8 +3532,12 @@ def run_gui_direct():
                     state['scroll'] = v
                     state['scroll_target'] = v
                     state['dirty'] = True
+                state['press_moved'] = True
         if not down:
+            if state['prev_down'] and state.get('press') is not None:
+                handle_click_release(mx, my, inside)
             state['drag'] = None
+            state['press'] = None
         state['prev_down'] = down
 
         smoothing = False
@@ -3281,6 +3612,7 @@ def run_gui_direct():
         except Exception:
             pass
         try:
+            close_zoom()
             clear_img_cache()
             clear_gpu_cache()
             if 'white_tex' in gl_ctx:
@@ -3288,6 +3620,9 @@ def run_gui_direct():
             for tex, _w, _h in label_cache.values():
                 gl_del_tex(tex)
             label_cache.clear()
+            for tex, _w, _h in chip_cache.values():
+                gl_del_tex(tex)
+            chip_cache.clear()
         except Exception:
             pass
         try:
@@ -3346,6 +3681,268 @@ def run_gui_direct():
     _test_orient = os.environ.get('WALLSIM_TEST_ORIENT')
     if _test_orient in ('portrait', 'landscape'):
         root.after(780, lambda: set_orient(_test_orient))
+    _zoom_target = os.environ.get('WALLSIM_TEST_ZOOM')
+    if _zoom_target is not None:
+        _zretry = [0]
+
+        def _test_zoom_enter():
+            try:
+                if not cells:
+                    _zretry[0] += 1
+                    if _zretry[0] <= 40:
+                        root.after(150, _test_zoom_enter)
+                    return
+                cell = None
+                if _zoom_target in ('1', 'first'):
+                    cell = cells[0]
+                elif _zoom_target.isdigit():
+                    k = int(_zoom_target)
+                    cell = cells[k] if 0 <= k < len(cells) else cells[0]
+                else:
+                    for c in cells:
+                        if _zoom_target in c['dev'][0]:
+                            cell = c
+                            break
+                    if cell is None:
+                        cell = cells[0]
+                enter_zoom(cell['idx'])
+            except Exception:
+                _log_direct_error()
+        root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_AT', '1200')), _test_zoom_enter)
+        _zw = os.environ.get('WALLSIM_TEST_ZOOM_WHEEL')
+        if _zw:
+            def _test_zoom_wheel():
+                try:
+                    z = state.get('zoom')
+                    if z is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_wheel)
+                        return
+                    spec = _zw
+                    fx, fy = 0.5, 0.5
+                    if '@' in spec:
+                        spec, pos = spec.split('@', 1)
+                        fx, fy = [float(v) for v in pos.split(',')]
+                    steps = int(round(float(spec)))
+                    fit_w, fit_h, cfx, cfy = zoom_metrics(z)
+                    px = cfx + z['ox'] + (fx - 0.5) * fit_w * z['scale']
+                    py = cfy + z['oy'] + (fy - 0.5) * fit_h * z['scale']
+                    for _ in range(abs(steps)):
+                        apply_zoom_scroll(px, py, 1 if steps > 0 else -1)
+                except Exception:
+                    _log_direct_error()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_WHEEL_AT', '1900')), _test_zoom_wheel)
+        _zpan = os.environ.get('WALLSIM_TEST_ZOOM_PAN')
+        if _zpan:
+            def _test_zoom_pan():
+                try:
+                    z = state.get('zoom')
+                    if z is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_pan)
+                        return
+                    dx, dy = [float(v) for v in _zpan.split(',')]
+                    z['ox'] += dx
+                    z['oy'] += dy
+                    zoom_clamp(z)
+                    state['dirty'] = True
+                except Exception:
+                    _log_direct_error()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_PAN_AT', '2100')), _test_zoom_pan)
+        _zstate = os.environ.get('WALLSIM_TEST_ZOOM_STATE')
+        if _zstate in ('Locked', 'Unlock', 'Sleep'):
+            def _test_zoom_state():
+                if state.get('zoom') is None:
+                    _zretry[0] += 1
+                    if _zretry[0] <= 60:
+                        root.after(150, _test_zoom_state)
+                    return
+                state_var.set(_zstate)
+                on_state_change()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_STATE_AT', '2200')), _test_zoom_state)
+        if os.environ.get('WALLSIM_TEST_ZOOM_PLAY') == '1':
+            def _test_zoom_play():
+                if state.get('zoom') is None:
+                    _zretry[0] += 1
+                    if _zretry[0] <= 60:
+                        root.after(150, _test_zoom_play)
+                    return
+                toggle_play()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_PLAY_AT', '2200')), _test_zoom_play)
+        if os.environ.get('WALLSIM_TEST_ZOOM_ESC') == '1':
+            def _test_zoom_esc_down():
+                try:
+                    if state.get('zoom') is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_esc_down)
+                        return
+                    ctypes.windll.user32.keybd_event(0x1B, 0, 0, 0)
+                    root.after(150, lambda: ctypes.windll.user32.keybd_event(0x1B, 0, 2, 0))
+                except Exception:
+                    pass
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_ESC_AT', '2300')), _test_zoom_esc_down)
+        if os.environ.get('WALLSIM_TEST_ZOOM_CLOSE') == '1':
+            def _test_zoom_close():
+                _dbg = []
+                try:
+                    if state.get('zoom') is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_close)
+                        return
+                    rec, (bx, by, bw_, bh_) = zoom_close_btn()
+                    cx_ = int(round(bx + bw_ / 2.0))
+                    cy_ = int(round(by + bh_ / 2.0))
+                    ptc = wintypes.POINT(cx_, cy_)
+                    user32.ClientToScreen(gl_hwnd, ctypes.byref(ptc))
+                    u = ctypes.windll.user32
+                    u.SetCursorPos(ptc.x, ptc.y)
+                    _dbg.append('btn=(%.0f,%.0f,%.0f,%.0f) center=(%d,%d) screen=(%d,%d)' % (bx, by, bw_, bh_, cx_, cy_, ptc.x, ptc.y))
+
+                    def _down():
+                        pt2 = wintypes.POINT()
+                        user32.GetCursorPos(ctypes.byref(pt2))
+                        user32.ScreenToClient(gl_hwnd, ctypes.byref(pt2))
+                        _dbg.append('pre_down client=(%d,%d) mouse=%r hover=%r fg=%r' % (pt2.x, pt2.y, state.get('mouse'), state.get('zoom_hover_close'), bool(app_focused())))
+                        u.mouse_event(2, 0, 0, 0, 0)
+
+                    def _hold():
+                        _dbg.append('holding press=%r drag=%r' % (state.get('press'), state.get('drag')))
+                        u.mouse_event(4, 0, 0, 0, 0)
+
+                    def _done():
+                        _dbg.append('after_up zoom=%r' % (state.get('zoom') is not None,))
+                        _lp = os.environ.get('WALLSIM_TEST_ZOOM_CLICK_LOG')
+                        if _lp:
+                            try:
+                                with open(_lp, 'w', encoding='utf-8') as _f:
+                                    _f.write('\n'.join(_dbg))
+                            except Exception:
+                                pass
+
+                    root.after(220, _down)
+                    root.after(480, _hold)
+                    root.after(720, _done)
+                except Exception:
+                    _dbg.append(traceback.format_exc())
+                    _lp = os.environ.get('WALLSIM_TEST_ZOOM_CLICK_LOG')
+                    if _lp:
+                        try:
+                            with open(_lp, 'w', encoding='utf-8') as _f:
+                                _f.write('\n'.join(_dbg))
+                        except Exception:
+                            pass
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_CLOSE_AT', '2300')), _test_zoom_close)
+        if os.environ.get('WALLSIM_TEST_ZOOM_DBLCLICK') == '1':
+            def _test_zoom_dbl():
+                try:
+                    z = state.get('zoom')
+                    if z is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_dbl)
+                        return
+                    fit_w, fit_h, cfx, cfy = zoom_metrics(z)
+                    px_ = int(round(cfx + z['ox']))
+                    py_ = int(round(cfy + z['oy']))
+                    ptc = wintypes.POINT(px_, py_)
+                    user32.ClientToScreen(gl_hwnd, ctypes.byref(ptc))
+                    u = ctypes.windll.user32
+                    u.SetCursorPos(ptc.x, ptc.y)
+                    root.after(220, lambda: u.mouse_event(2, 0, 0, 0, 0))
+                    root.after(280, lambda: u.mouse_event(4, 0, 0, 0, 0))
+                    root.after(420, lambda: u.mouse_event(2, 0, 0, 0, 0))
+                    root.after(480, lambda: u.mouse_event(4, 0, 0, 0, 0))
+                except Exception:
+                    _log_direct_error()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_DBLCLICK_AT', '2800')), _test_zoom_dbl)
+        _zdr = os.environ.get('WALLSIM_TEST_ZOOM_DRAG')
+        if _zdr:
+            def _test_zoom_drag():
+                try:
+                    z = state.get('zoom')
+                    if z is None:
+                        _zretry[0] += 1
+                        if _zretry[0] <= 60:
+                            root.after(150, _test_zoom_drag)
+                        return
+                    dx, dy = [float(v) for v in _zdr.split(',')]
+                    fit_w, fit_h, cfx, cfy = zoom_metrics(z)
+                    sx = int(round(cfx + z['ox']))
+                    sy = int(round(cfy + z['oy']))
+                    ptc = wintypes.POINT(sx, sy)
+                    user32.ClientToScreen(gl_hwnd, ctypes.byref(ptc))
+                    u = ctypes.windll.user32
+                    u.SetCursorPos(ptc.x, ptc.y)
+                    steps = 4
+                    root.after(220, lambda: u.mouse_event(2, 0, 0, 0, 0))
+                    for _k in range(1, steps + 1):
+                        def _mk_move(_kk):
+                            _tx = int(round(ptc.x + dx * _kk / steps))
+                            _ty = int(round(ptc.y + dy * _kk / steps))
+                            return lambda: u.SetCursorPos(_tx, _ty)
+                        root.after(220 + _k * 85, _mk_move(_k))
+                    root.after(220 + steps * 85 + 90, lambda: u.mouse_event(4, 0, 0, 0, 0))
+                except Exception:
+                    _log_direct_error()
+            root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_DRAG_AT', '2600')), _test_zoom_drag)
+    if os.environ.get('WALLSIM_TEST_ZOOM_CLICK') == '1':
+        _zk = [0]
+
+        def _test_zoom_click():
+            _dbg = []
+            try:
+                if not cells:
+                    _zk[0] += 1
+                    if _zk[0] <= 40:
+                        root.after(150, _test_zoom_click)
+                    return
+                c = cells[0]
+                cx_ = int(round(c['cx']))
+                cy_ = int(round(c['y'] - state['scroll'] + 54 + c['TH'] / 2.0))
+                ptc = wintypes.POINT(cx_, cy_)
+                ok_c2s = user32.ClientToScreen(gl_hwnd, ctypes.byref(ptc))
+                u = ctypes.windll.user32
+                ok_sp = u.SetCursorPos(ptc.x, ptc.y)
+                _dbg.append('clickpt=(%d,%d) c2s=%r screen=(%d,%d) sp=%r' % (cx_, cy_, ok_c2s, ptc.x, ptc.y, ok_sp))
+
+                def _stage_down():
+                    pt2 = wintypes.POINT()
+                    user32.GetCursorPos(ctypes.byref(pt2))
+                    user32.ScreenToClient(gl_hwnd, ctypes.byref(pt2))
+                    _dbg.append('pre_down client=(%d,%d) mouse=%r fg=%r' % (pt2.x, pt2.y, state.get('mouse'), bool(app_focused())))
+                    u.mouse_event(2, 0, 0, 0, 0)
+
+                def _stage_hold():
+                    _dbg.append('holding press=%r drag=%r moved=%r' % (state.get('press'), state.get('drag'), state.get('press_moved')))
+                    u.mouse_event(4, 0, 0, 0, 0)
+
+                def _stage_done():
+                    _dbg.append('after_up zoom=%r press=%r' % (state.get('zoom') is not None, state.get('press')))
+                    _lp = os.environ.get('WALLSIM_TEST_ZOOM_CLICK_LOG')
+                    if _lp:
+                        try:
+                            with open(_lp, 'w', encoding='utf-8') as _f:
+                                _f.write('\n'.join(_dbg))
+                        except Exception:
+                            pass
+
+                root.after(220, _stage_down)
+                root.after(480, _stage_hold)
+                root.after(720, _stage_done)
+            except Exception:
+                _dbg.append(traceback.format_exc())
+                _lp = os.environ.get('WALLSIM_TEST_ZOOM_CLICK_LOG')
+                if _lp:
+                    try:
+                        with open(_lp, 'w', encoding='utf-8') as _f:
+                            _f.write('\n'.join(_dbg))
+                    except Exception:
+                        pass
+        root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_CLICK_AT', '1300')), _test_zoom_click)
     _list_scroll = os.environ.get('WALLSIM_TEST_LIST_SCROLL')
     if _list_scroll:
         def _test_list_scroll():
@@ -3443,6 +4040,14 @@ def run_gui_direct():
                     _f.write('root=%r bbox=%r\n' % (root.geometry(), (x, y, w, h)))
                     _f.write('glframe=%r\n' % ((gl_frame.winfo_x(), gl_frame.winfo_y(), gl_frame.winfo_width(), gl_frame.winfo_height()),))
                     _f.write('client=%r glwinrect=%r visible=%r\n' % ((gl_w, gl_h), (wr.left, wr.top, wr.right, wr.bottom), bool(user32.IsWindowVisible(gl_hwnd))))
+                    _zz = state.get('zoom')
+                    if _zz is not None:
+                        _f.write('zoom=%r\n' % (dict(idx=_zz.get('idx'), name=_zz['dev'][0], kind=_zz['kind'],
+                                                       scale=round(_zz['scale'], 3), ox=round(_zz['ox'], 1),
+                                                       oy=round(_zz['oy'], 1), tw=_zz['tw'], TH=_zz['TH'],
+                                                       state=state['cur_state']),))
+                    else:
+                        _f.write('zoom=None\n')
                     if frame_times:
                         t0 = frame_times[0]
                         buckets = {}

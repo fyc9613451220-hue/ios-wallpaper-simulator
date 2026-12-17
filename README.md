@@ -17,6 +17,7 @@
 - **iPhone / iPad 分区切换**：两个列表互斥，切到 iPad 自动清空 iPhone 选择，切回 iPhone 自动清空 iPad 选择；支持全选 / 全不选并即时刷新。
 - **横竖屏预览**：iPad 全系与 iPhone Duo 内屏支持竖屏 / 横屏切换。
 - **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；切换 Locked / Unlock / Sleep 三态并播放 / 暂停动画；滚动页面、拖动窗口时动画不中断。
+- **单机型放大预览**：在网格里点击任意机型卡片即可放大查看单机型细节（原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角按钮退出；放大状态下也能切换状态帧、播放动画。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等。
 - **拖放与导入**：支持直接把文件拖进窗口，或通过按钮打开 `.tendies`、`.tendiex`、PNG / JPG 预览图。
@@ -59,7 +60,8 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 2. 勾选需要对比的机型，或用列表下方的「全选 / 全不选」批量选择。
 3. 把 `.tendies` / `.tendiex` / 预览图直接拖进窗口，或点「打开预览图片」「打开 .tendies 包」；打开 `.tendiex` 时按提示输入密码。如果手里只有 `.tendies`、想测试 `.tendiex` 的密码流程，可先用配套的 [tendies 转换器](https://github.com/fyc9613451220-hue/tendies-converter) 加密成 `.tendiex`。
 4. 在状态下拉框切换 **Locked / Unlock / Sleep**，点击「播放动画」预览动态效果；可调整原画尺寸、裁切重心和「叠加模拟锁屏界面」。
-5. 点击「导出对比图…」保存当前所有已选机型的对比图。
+5. 点击任意机型卡片可进入**单机型放大预览**（滚轮缩放、按住拖动平移、双击复位，Esc 或右上角「退出放大」返回）。
+6. 点击「导出对比图…」保存当前所有已选机型的对比图。
 
 ## 配套工具：tendies ↔ tendiex 转换器
 
