@@ -15,7 +15,7 @@
 
 - **68 款机型**：38 款 iPhone（含 iPhone 18 / 17 / 16 / 15 / 14 / 13 / 12 / 11 / XS / XR / SE、iPhone Air、iPhone Duo 外屏与内屏）+ 30 款 iPad（iPad Pro M5/M4/M2/M1、iPad Air M4/M3/M2/Air 5/4/3、iPad A16 / 第 10/9/8/7 代、iPad mini A20 Pro / A17 Pro / 第 6/5 代）。
 - **iPhone / iPad 分区切换**：两个列表互斥，切到 iPad 自动清空 iPhone 选择，切回 iPhone 自动清空 iPad 选择；支持全选 / 全不选并即时刷新。
-- **横竖屏预览**：iPad 全系与 iPhone Duo 内屏支持竖屏 / 横屏切换；iPhone Duo 外屏按一边直角、一边圆角的 D 型屏渲染。
+- **横竖屏预览**：iPad 全系与 iPhone Duo 内屏支持竖屏 / 横屏切换。
 - **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；切换 Locked / Unlock / Sleep 三态并播放 / 暂停动画；滚动页面、拖动窗口时动画不中断。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等。
