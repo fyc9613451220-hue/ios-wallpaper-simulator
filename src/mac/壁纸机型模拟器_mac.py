@@ -2205,7 +2205,11 @@ def run_gui_tk():
         return 'on scale=%.2f ox=%.1f oy=%.1f tw=%d TH=%d kind=%s dev=%s' % (
             z['scale'], z['ox'], z['oy'], z['tw'], z['TH'], z['kind'], z['dev'][0])
 
-    def _zoom_redraw():
+    def _zoom_draw(high_quality=True):
+        """把当前缩放/平移状态画到放大画布。
+        high_quality=False 时用 BOX/BILINEAR 快速重采样（缩放、拖动交互中的过渡帧），
+        松手后再用 LANCZOS 补一帧高质量图，避免交互时每一帧都做高开销重采样导致卡顿。"""
+        _zt0 = time.monotonic()
         z = state.get('zoom')
         if z is None:
             return
@@ -2238,8 +2242,11 @@ def run_gui_tk():
             if bx1 - bx0 > 0.01 and by1 - by0 > 0.01:
                 tw_v, th_v = ix1 - ix0, iy1 - iy0
                 shrink = (bx1 - bx0) >= tw_v and (by1 - by0) >= th_v
-                piece = master.resize((tw_v, th_v), Image.LANCZOS if shrink else Image.BILINEAR,
-                                      box=(bx0, by0, bx1, by1))
+                if high_quality:
+                    rs = Image.LANCZOS if shrink else Image.BILINEAR
+                else:
+                    rs = Image.BOX if shrink else Image.BILINEAR
+                piece = master.resize((tw_v, th_v), rs, box=(bx0, by0, bx1, by1))
                 view.paste(piece, (ix0, iy0), piece)
         try:
             z['vw'], z['vh'] = vw, vh
@@ -2255,6 +2262,77 @@ def run_gui_tk():
                     z['img_id'] = zoom_canvas.create_image(0, 0, anchor='nw', image=ph)
         except Exception:
             pass
+        z['_last_ms'] = (time.monotonic() - _zt0) * 1000.0
+        if high_quality:
+            z['_last_hq_ms'] = z['_last_ms']
+        else:
+            z['_last_fast_ms'] = z['_last_ms']
+
+    def _zoom_redraw():
+        _zoom_draw(True)
+
+    def _zoom_cancel_timers(z):
+        if z is None:
+            return
+        for key in ('_rpend_id', '_hq_after'):
+            tid = z.pop(key, None)
+            if tid is not None:
+                try:
+                    root.after_cancel(tid)
+                except Exception:
+                    pass
+        z['_rpend'] = False
+
+    def _zoom_schedule_redraw(fast=True):
+        """交互期间节流重绘：约每 16ms 最多画一帧（快速算法），停手约 0.18s 后补一帧高质量重绘。
+        触控板一次滑动会连续发很多事件，只取最新状态画一帧，避免事件排队越积越卡。"""
+        z = state.get('zoom')
+        if z is None:
+            return
+        hq = z.pop('_hq_after', None)
+        if hq is not None:
+            try:
+                root.after_cancel(hq)
+            except Exception:
+                pass
+        if z.get('_rpend'):
+            if fast:
+                z['_rpend_fast'] = True
+            return
+        z['_rpend'] = True
+        z['_rpend_fast'] = bool(fast)
+
+        def _frame():
+            zz = state.get('zoom')
+            if zz is not z:
+                return
+            zz['_rpend'] = False
+            zz['_rpend_id'] = None
+            _zoom_draw(high_quality=not zz.get('_rpend_fast'))
+
+            def _hq():
+                zz2 = state.get('zoom')
+                if zz2 is not z:
+                    return
+                zz2['_hq_after'] = None
+                if zz2.get('_rpend'):
+                    return
+                _zoom_draw(True)
+            try:
+                zz['_hq_after'] = root.after(180, _hq)
+            except Exception:
+                pass
+
+        try:
+            # 按上一帧耗时自适应节流：目标约 60fps，上一帧越慢就少等一会，避免事件堆积
+            delay = 16
+            _lf = z.get('_last_fast_ms', 0.0)
+            if _lf:
+                delay = int(round(max(1.0, 16.0 - min(_lf, 15.0))))
+            z['_rpend_id'] = root.after(delay, _frame)
+        except Exception:
+            z['_rpend_id'] = None
+            _frame()
 
     def _zoom_master_th(z, vw, vh):
         """放大主人图（高清渲染）的目标高度：约 1× 显示高度的 2.4 倍，并限制总量避免拖慢。"""
@@ -2318,6 +2396,7 @@ def run_gui_tk():
         if z is None:
             return
         state['zoom'] = None
+        _zoom_cancel_timers(z)
         try:
             zoom_overlay.place_forget()
             # macOS Tk 9 下 place_forget 后下层画布偶发不重绘（屏上残留放大图），重新 pack 一次强制重绘
@@ -2359,6 +2438,7 @@ def run_gui_tk():
                  scale=1.0, ox=0.0, oy=0.0, master=None, rend=None, rend_gpu=False,
                  tw=max(1, int(dev[1])), TH=max(1, int(dev[2])), photo=None, img_id=None, vw=0, vh=0,
                  state_name=sname, t=0.0, rkey=None, _drag=None, _tp_acc=0.0,
+                 _rpend=False, _rpend_fast=False, _rpend_id=None, _hq_after=None, _last_ms=0.0,
                  _stats=[0, 0.0, 0.0])
         state['zoom'] = z
         zoom_title.config(text='🔍 ' + dev[0])
@@ -2442,7 +2522,7 @@ def run_gui_tk():
             z['oy'] = dy1 - (cfy - fh * new / 2.0)
         _zoom_clamp(z, vw, vh)
         _zoom_update_hint(z)
-        _zoom_redraw()
+        _zoom_schedule_redraw(True)
 
     def _zoom_reset(e=None):
         z = state.get('zoom')
@@ -2452,6 +2532,7 @@ def run_gui_tk():
         z['ox'] = 0.0
         z['oy'] = 0.0
         z['_drag'] = None
+        _zoom_cancel_timers(z)
         _zoom_update_hint(z)
         _zoom_redraw()
         return 'break'
@@ -2506,7 +2587,7 @@ def run_gui_tk():
         z['ox'] = d[2] + (e.x_root - d[0])
         z['oy'] = d[3] + (e.y_root - d[1])
         _zoom_clamp(z, zoom_canvas.winfo_width(), zoom_canvas.winfo_height())
-        _zoom_redraw()
+        _zoom_schedule_redraw(True)
 
     def _zoom_on_release(e):
         z = state.get('zoom')
@@ -2515,7 +2596,7 @@ def run_gui_tk():
 
     def _zoom_on_configure(e=None):
         if state.get('zoom') is not None:
-            _zoom_redraw()
+            _zoom_schedule_redraw(True)
 
     def _on_escape(e=None):
         if state.get('zoom') is not None:
@@ -2981,10 +3062,11 @@ def run_gui_tk():
             if z is None:
                 return 'zoom=None' + _sv
             st = z.get('_stats') or [0, 0.0, 0.0]
-            return ('zoom=on dev=%s kind=%s scale=%.3f ox=%.1f oy=%.1f tw=%d TH=%d vw=%d vh=%d gpu=%s state=%s frames=%d avg_ms=%.1f' % (
+            return ('zoom=on dev=%s kind=%s scale=%.3f ox=%.1f oy=%.1f tw=%d TH=%d vw=%d vh=%d gpu=%s state=%s frames=%d avg_ms=%.1f draw_ms=%.1f fast_ms=%.1f hq_ms=%.1f' % (
                 z['dev'][0], z['kind'], z['scale'], z['ox'], z['oy'], z['tw'], z['TH'],
                 z.get('vw', 0), z.get('vh', 0), z.get('rend_gpu'), z.get('state_name'),
-                st[0], (st[1] / st[0] * 1000.0) if st[0] else 0.0)) + _sv
+                st[0], (st[1] / st[0] * 1000.0) if st[0] else 0.0, z.get('_last_ms', 0.0),
+                z.get('_last_fast_ms', 0.0), z.get('_last_hq_ms', 0.0))) + _sv
 
         def _zfind_cell(want):
             want = (want or '1').strip().lower()

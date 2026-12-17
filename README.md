@@ -60,6 +60,7 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 - **新增「单机型放大预览」**：在网格里点击任意机型卡片即可放大查看单机型细节（按原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角「× 退出放大」返回；放大状态下也能切换状态帧、播放动画。Windows 版与 macOS 版均已支持。
 - **macOS 版打开加密 `.tendiex` 的报错提示更清楚**：以前输错密码或文件损坏时可能弹出难以理解的 `Error -3 while decompressing data: incorrect header check`；现在统一提示「密码不正确，请重新输入」，并允许重新输入。打开文件出错时还会把详细信息写入日志 `~/Library/Logs/壁纸机型模拟器.log`，方便反馈问题。
+- **macOS 版放大预览缩放更流畅**：缩放 / 拖动时改用快速重采样并节流重绘（触控板连续滑动时只按最新状态出帧，不再逐事件排队重绘），停手约 0.2 秒后再补一帧 LANCZOS 高质量画面，解决触控板缩放卡顿。
 - **macOS 版同步更新**：macOS 源码、使用说明与 Windows 版同步至同一版本，重新打包 `WallpaperSimulator-v1.1.0-macOS-arm64.zip`。
 - **Windows 版重新打包**：单文件版 `WallpaperSimulator-v1.1.0-Windows-x64.exe` 与快速版 `WallpaperSimulator-v1.1.0-Windows-x64-fast.zip` 均基于最新源码构建，包含放大预览功能。
 - 下载文件名中的版本号由 `v1.0.0` 更新为 `v1.1.0`，`SHA256SUMS.txt` 同步更新。
