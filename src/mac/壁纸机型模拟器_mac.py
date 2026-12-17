@@ -2194,7 +2194,10 @@ def run_gui_tk():
 
     def _zoom_update_hint(z):
         try:
-            zoom_hint.config(text='缩放 %.2f×   ·   滚轮 / 触控板滑动缩放 · 按住拖动平移 · 双击复位 · Esc 退出' % z['scale'])
+            txt = '缩放 %.2f×   ·   滚轮 / 触控板滑动缩放 · 按住拖动平移 · 双击复位 · Esc 退出' % z['scale']
+            if z.get('_hint_txt') != txt:
+                z['_hint_txt'] = txt
+                zoom_hint.config(text=txt)
         except Exception:
             pass
 
@@ -2489,19 +2492,19 @@ def run_gui_tk():
         if time.monotonic() - t0 <= 0.45 and abs(e.x_root - xr) <= 5 and abs(e.y_root - yr) <= 5:
             enter_zoom(di, dev, spec_txt)
 
-    def _zoom_scale_apply(mx, my, steps):
+    def _zoom_scale_to(mx, my, new):
+        """把缩放改到 new，并保持光标下的画面点 (mx, my) 不动。"""
         z = state.get('zoom')
-        if z is None or not steps:
+        if z is None:
             return
         vw = zoom_canvas.winfo_width()
         vh = zoom_canvas.winfo_height()
         if vw < 8 or vh < 8:
             return
         old = z['scale']
-        new = old * (1.18 ** steps)
         if new < 1.0:
             new = 1.0
-        if new > ZOOM_MAX:
+        elif new > ZOOM_MAX:
             new = ZOOM_MAX
         if abs(new - old) < 1e-4:
             return
@@ -2524,6 +2527,12 @@ def run_gui_tk():
         _zoom_update_hint(z)
         _zoom_schedule_redraw(True)
 
+    def _zoom_scale_apply(mx, my, steps):
+        z = state.get('zoom')
+        if z is None or not steps:
+            return
+        _zoom_scale_to(mx, my, z['scale'] * (1.18 ** steps))
+
     def _zoom_reset(e=None):
         z = state.get('zoom')
         if z is None:
@@ -2545,6 +2554,8 @@ def run_gui_tk():
             _zoom_scale_apply(e.x, e.y, -units)
         return 'break'
 
+    ZOOM_PER_PX = 0.0025   # 触控板连续滚动：每 1px 滚动量对应的指数缩放系数（约 440px 覆盖 1×→3×）
+
     def _zoom_on_touchpad(e):
         z = state.get('zoom')
         if z is None:
@@ -2555,20 +2566,25 @@ def run_gui_tk():
             dy = 0
         if not dy:
             return 'break'
-        acc = z.get('_tp_acc', 0.0) + dy
-        step = int(acc / 150.0)
-        z['_tp_acc'] = acc - step * 150.0
-        if step:
-            vw = zoom_canvas.winfo_width()
-            vh = zoom_canvas.winfo_height()
-            try:
-                mx = float(e.x)
-                my = float(e.y)
-                if not (0 <= mx <= vw and 0 <= my <= vh):
-                    mx, my = vw / 2.0, vh / 2.0
-            except Exception:
+        vw = zoom_canvas.winfo_width()
+        vh = zoom_canvas.winfo_height()
+        if vw < 8 or vh < 8:
+            return 'break'
+        try:
+            mx = float(e.x)
+            my = float(e.y)
+            if not (0 <= mx <= vw and 0 <= my <= vh):
                 mx, my = vw / 2.0, vh / 2.0
-            _zoom_scale_apply(mx, my, step)
+        except Exception:
+            mx, my = vw / 2.0, vh / 2.0
+        # 连续缩放：每次滚动事件都按滚动量成比例更新缩放（不设 150px 的累积阈值，
+        # 慢速滑动也有即时、跟手的反馈；重绘由 _zoom_schedule_redraw 节流到约 60fps）。
+        new = z['scale'] * math.exp(dy * ZOOM_PER_PX)
+        if new < 1.0:
+            new = 1.0
+        elif new > ZOOM_MAX:
+            new = ZOOM_MAX
+        _zoom_scale_to(mx, my, new)
         return 'break'
 
     def _zoom_on_press(e):
