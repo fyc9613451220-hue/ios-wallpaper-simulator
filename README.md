@@ -30,15 +30,15 @@
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 完整版（单文件） | [`壁纸机型模拟器.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/壁纸机型模拟器.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`壁纸机型模拟器_快速版.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/壁纸机型模拟器_快速版.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器.exe`，启动更快 |
-| 配套转换器 | [`tendies转换器.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/tendies转换器.exe) | 把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`（免安装） |
+| 完整版（单文件） | [`WallpaperSimulator-v1.0.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.0.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器.exe`，启动更快 |
+| 配套转换器 | [`TendiesConverter-v1.0.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/TendiesConverter-v1.0.0-Windows-x64.exe) | 把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`（免安装） |
 
 > Windows 版未做代码签名，首次运行可能被 SmartScreen 或杀毒软件提示。请确认文件来自本项目的 Releases 后，选择「更多信息 → 仍要运行」。
 
 ### macOS（Apple Silicon）
 
-- [`壁纸机型模拟器_Mac版_arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/壁纸机型模拟器_Mac版_arm64.zip)
+- [`WallpaperSimulator-v1.0.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.0.0-macOS-arm64.zip)
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -60,9 +60,9 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ## tendies ↔ tendiex 转换器
 
-Windows 免安装工具：[`tendies转换器.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/tendies转换器.exe)（在 Releases 发行页下载）；源码在 [`converter/tendies_convert.py`](converter/tendies_convert.py)，更详细说明见 [`converter/使用说明.txt`](converter/使用说明.txt)。
+Windows 免安装工具：[`TendiesConverter-v1.0.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/TendiesConverter-v1.0.0-Windows-x64.exe)（在 Releases 发行页下载；即原来的 `tendies转换器.exe`）；源码在 [`converter/tendies_convert.py`](converter/tendies_convert.py)，更详细说明见 [`converter/使用说明.txt`](converter/使用说明.txt)。
 
-1. 双击打开 `tendies转换器.exe`。
+1. 双击打开转换器（Releases 下载的文件名为 `TendiesConverter-v1.0.0-Windows-x64.exe`，即原来的 `tendies转换器.exe`）。
 2. 把 `.tendies` 或 `.tendiex` 文件直接拖进窗口，或点击拖放区 /「选择 / 上传文件…」（支持一次选多个）。
 3. 列表会自动识别方向：`.tendies` → 加密为 `.tendiex`，`.tendiex` → 解密为 `.tendies`。
 4. 填写密码：**加密**时留空会自动生成 10 位随机密码并显示出来；**解密** `.tendiex` 时必须填写当时加密用的密码。
@@ -151,7 +151,7 @@ bash build_mac.command
 ## 说明与已知限制
 
 - 模拟器仅用于预览壁纸裁切、锁屏叠加和动画效果，**不是真机截图**；锁屏 UI（时钟、状态栏、电池图标、灵动岛等）为近似绘制，机型和尺寸按公开资料整理，可能与实际设备存在细微差异。
-- `.tendiex` 为加密壁纸包，需要提供正确密码才能解析；本工具不提供破解或绕过密码的功能。如需自己打包测试用 `.tendiex`，可使用 Releases 中附带的 `tendies转换器.exe` 把 `.tendies` 加密转换。
+- `.tendiex` 为加密壁纸包，需要提供正确密码才能解析；本工具不提供破解或绕过密码的功能。如需自己打包测试用 `.tendiex`，可使用 Releases 中附带的 `TendiesConverter-v1.0.0-Windows-x64.exe`（原 `tendies转换器.exe`）把 `.tendies` 加密转换。
 - macOS 预编译包仅支持 Apple Silicon，且未公证；Intel Mac 请用源码构建。Windows 预编译包未签名，可能出现系统或杀软误报。
 - 仓库不提供任何壁纸资源；请自行准备拥有合法使用权的 `.tendies` / `.tendiex` 或图片进行测试。
 
