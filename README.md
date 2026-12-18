@@ -7,11 +7,11 @@
 > **软件安装包请到 [Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases) 下载**；仓库中只保留源码、构建脚本、说明文档和校验文件。
 
 > 非 Apple 官方工具，与 Apple 无关；iPhone、iPad 是 Apple Inc. 的商标。  
-> 本仓库只包含软件源码、说明文档与校验文件，**不包含 `.tendies` / `.tendiex` 壁纸包文件**；下方界面截图使用用户自行制作的 `Takizawa.tendies`（泷泽政道）壁纸包作功能展示，壁纸素材版权归原作者所有。
+> 本仓库只包含软件源码、说明文档与校验文件，**不包含 `.tendies` / `.tendiex` 壁纸包文件**；下方界面截图使用用户自行制作的 `Tokyo_Ghoul.tendies`（东京喰种 / 金木）壁纸包作功能展示，壁纸素材版权归原作者所有。
 
 ## 软件界面截图
 
-以下截图均来自本软件实际运行，导入用户自制壁纸包 `Takizawa.tendies`（390×844 pt，3 条动画）后截取：
+以下截图均来自本软件实际运行，导入用户自制壁纸包 `Tokyo_Ghoul.tendies`（东京喰种 / 金木，390×844 pt，7 条动画）后截取：
 
 | Windows 三态预览（单机型自动放大） | macOS 三态预览（单机型自动放大） |
 | --- | --- |
@@ -72,7 +72,7 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 ### v1.1.0 覆盖更新（2026-12-18，第六轮：三态缩略/放大裁切坐标修复 + 软件实拍截图入 README）
 
 - **修复三态预览只剩放大的背景、看不到人物的问题**：壁纸载入时三态高清缓存帧按 **3× 分辨率**（如 iPhone 390×844 → 1170×2532）生成，但缩略图与放大预览函数 `fast_thumb` / `_fast_thumb` 仍按 **1× 原画坐标**（390×844）裁切，等于只截取了高清帧的左上角 1/3 再放大成卡片，导致 Locked / Sleep 只剩半截漫画、Unlock 只剩放大的拼贴背景，前景人物完全被裁掉。现在按「实际帧尺寸 ÷ 原画尺寸」换算裁切框后再裁切，三态卡片与放大预览都能完整显示人物与背景（macOS 与 Windows 的回退界面同步修复）。
-- **README 加入软件实际运行截图**：使用用户自制的 `Takizawa.tendies`（泷泽政道，390×844 pt）壁纸包，Windows 与 macOS 实际导入后截取三态预览、多机型三态、单卡放大预览等界面图（见上方「软件界面截图」），替换此前脚本生成的抽象预览图说明。
+- **README 加入软件实际运行截图**：使用用户自制的 `Tokyo_Ghoul.tendies`（东京喰种 / 金木，390×844 pt，7 条动画）壁纸包，Windows 与 macOS 实际导入后截取三态预览、多机型三态、单卡放大预览等界面图（见上方「软件界面截图」），替换此前脚本生成的抽象预览图说明。
 - **Windows / macOS 同步重新打包**：`WallpaperSimulator-v1.1.0-Windows-x64.exe`、`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`、`WallpaperSimulator-v1.1.0-macOS-arm64.zip` 与 `SHA256SUMS.txt` 全部覆盖更新（版本号仍为 v1.1.0）。
 
 ### v1.1.0 覆盖更新（2026-12-18，第五轮：Mac 机型列表「全选 / 全不选」按钮修复）
