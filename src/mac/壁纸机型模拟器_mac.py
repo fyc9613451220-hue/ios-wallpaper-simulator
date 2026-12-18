@@ -520,6 +520,7 @@ def build_sheet(src, base_w, base_h, devices, anchor='center', with_ui=True,
 SHEET_BG = (18, 20, 26)
 STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏'}
 STATE_ORDER = ('Locked', 'Unlock', 'Sleep')
+TRIPLE_STATE = '三态'   # 状态帧「三态」选项：同时查看 Locked / Unlock / Sleep（直接复用已缓存的帧）
 
 
 def _safe_fname(s):
@@ -2240,7 +2241,7 @@ def run_gui_tk():
             state_var.set(name)
         on_state_change()
 
-    for _sname in ('Locked', 'Unlock', 'Sleep'):
+    for _sname in ('Locked', 'Unlock', 'Sleep', TRIPLE_STATE):
         _sb = RoundButton(state_btn_box, text=_sname, style='Tab.TButton',
                           command=lambda n=_sname: _pick_state_btn(n),
                           state='disabled', height=28, radius=10)
@@ -2249,6 +2250,33 @@ def run_gui_tk():
     _refresh_state_buttons()
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
     play_btn.pack(fill='x', pady=(0, 2))
+
+    def _update_play_btn_state():
+        pkg_ = state.get('parsed')
+        if state_var.get() == TRIPLE_STATE and state.get('states'):
+            try:
+                _stop_play()
+            except Exception:
+                state['playing'] = False
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画（三态为静态帧）')
+            except Exception:
+                pass
+        elif pkg_ is not None and pkg_.get('anim_count', 0) > 0:
+            try:
+                play_btn.config(state='normal', text='▶ 播放动画')
+            except Exception:
+                pass
+        elif pkg_ is not None:
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画（此包无动画）')
+            except Exception:
+                pass
+        else:
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画')
+            except Exception:
+                pass
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     gpu_lbl.pack(anchor='w', pady=(0, 4))
 
@@ -2443,8 +2471,6 @@ def run_gui_tk():
     exp2.pack(fill='x', pady=(0, 3))
     btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
-    btn_preview_states = RoundButton(exp2, text='👁 三态帧', command=lambda: preview_states(), height=32, radius=12)
-    btn_preview_states.pack(side='left', expand=True, fill='x', padx=(6, 0))
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
@@ -2835,20 +2861,22 @@ def run_gui_tk():
         if not silent and state.pop('_zoom_state_dirty', False):
             refresh()
 
-    def enter_zoom(di, dev, spec_txt):
+    def enter_zoom(di, dev, spec_txt, st_override=None):
         if state.get('zoom') is not None:
             close_zoom(silent=True)
         src = get_src()
         if src is None:
             return
-        kind = 'pkg' if (state.get('parsed') is not None and state.get('states')) else 'img'
+        kind = 'pkg' if (state.get('parsed') is not None and state.get('states') and not st_override) else 'img'
         try:
             bw = max(1, int(float(bw_var.get())))
             bh = max(1, int(float(bh_var.get())))
         except Exception:
             bw, bh = 402, 874
         sname = state_var.get()
-        if sname not in ('Locked', 'Unlock', 'Sleep'):
+        if st_override:
+            sname = st_override
+        elif sname not in ('Locked', 'Unlock', 'Sleep'):
             sname = 'Locked'
         z = dict(di=di, dev=dev, spec=spec_txt, kind=kind, bw=bw, bh=bh,
                  anchor=anchor_var.get(), with_ui=bool(ui_var.get()),
@@ -2858,7 +2886,7 @@ def run_gui_tk():
                  _rpend=False, _rpend_fast=False, _rpend_id=None, _hq_after=None, _last_ms=0.0,
                  _stats=[0, 0.0, 0.0])
         state['zoom'] = z
-        zoom_title.config(text='🔍 ' + dev[0])
+        zoom_title.config(text='🔍 ' + dev[0] + (('  ·  %s · %s' % (sname, STATE_CN.get(sname, ''))) if st_override else ''))
         zoom_spec.config(text=spec_txt)
         zoom_overlay.place(x=0, y=0, relwidth=1.0, relheight=1.0)
         zoom_overlay.lift()
@@ -2880,7 +2908,8 @@ def run_gui_tk():
                                     bw, bh, z['anchor'], z['with_ui'])
                 z['master'] = z['rend'].render(sname, 0.0)
             else:
-                z['master'] = _fast_thumb(src, bw, bh, dev, z['anchor'], z['with_ui'], th0)
+                _zsrc = state['states'][sname] if st_override else src
+                z['master'] = _fast_thumb(_zsrc, bw, bh, dev, z['anchor'], z['with_ui'], th0)
         except Exception:
             if os.environ.get('WALLSIM_MAC_TEST_ZOOM_LOG'):
                 import traceback
@@ -2895,16 +2924,16 @@ def run_gui_tk():
         except Exception:
             pass
 
-    def _zoom_cell_down(e, di, dev, spec_txt):
-        state['_cell_press'] = (time.monotonic(), e.x_root, e.y_root, di, dev, spec_txt)
+    def _zoom_cell_down(e, di, dev, spec_txt, st=None):
+        state['_cell_press'] = (time.monotonic(), e.x_root, e.y_root, di, dev, spec_txt, st)
 
     def _zoom_cell_up(e):
         p = state.pop('_cell_press', None)
         if not p:
             return
-        t0, xr, yr, di, dev, spec_txt = p
+        t0, xr, yr, di, dev, spec_txt, st = p
         if time.monotonic() - t0 <= 0.45 and abs(e.x_root - xr) <= 5 and abs(e.y_root - yr) <= 5:
-            enter_zoom(di, dev, spec_txt)
+            enter_zoom(di, dev, spec_txt, st)
 
     def _zoom_scale_to(mx, my, new):
         """把缩放改到 new，并保持光标下的画面点 (mx, my) 不动。"""
@@ -3083,6 +3112,66 @@ def run_gui_tk():
             tk.Label(inner, text='没有勾选机型', bg=BG, fg=SUB, font=(_UI_FONT, 11)).pack(pady=60)
             return
 
+        # 「三态」：直接用载入壁纸包时已缓存的三帧（Locked / Unlock / Sleep）做缩略展示，不重新渲染
+        if state_var.get() == TRIPLE_STATE and state.get('states'):
+            TH = 300
+            PADX, PADY, GAPX = 14, 20, 8
+            try:
+                avail = cv.winfo_width() - 36
+            except Exception:
+                avail = 0
+            if avail < 420:
+                avail = 960
+            rowf = None
+            row_w = 0
+            for pos, (di, dev) in enumerate(sel):
+                W, H = dev[1], dev[2]
+                tw = round(W * TH / H)
+                sc_ = max(W / bw, H / bh)
+                spec_txt = '%d×%dpt @%dx   缩放 %.1f%%' % (W, H, dev[3], sc_ * 100)
+                crop_v_ = (1 - H / (bh * sc_)) * 100
+                crop_h_ = (1 - W / (bw * sc_)) * 100
+                if crop_v_ > 0.05:
+                    spec_txt += '  上下裁 %.1f%%' % crop_v_
+                if crop_h_ > 0.05:
+                    spec_txt += '  左右裁 %.1f%%' % crop_h_
+                item_w = int(max(tw * 3 + GAPX * 2, len(dev[0]) * 11.5, len(spec_txt) * 6.8)) + PADX * 2
+                if rowf is None or (row_w > 0 and row_w + item_w > avail):
+                    rowf = tk.Frame(inner, bg=BG)
+                    rowf.pack(anchor='n', pady=PADY)
+                    row_w = 0
+                row_w += item_w
+                grp = tk.Frame(rowf, bg=BG)
+                grp.pack(side='left', padx=PADX)
+                tk.Label(grp, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, 10, 'bold')).pack()
+                tk.Label(grp, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, 8)).pack(pady=(1, 5))
+                cols_f = tk.Frame(grp, bg=BG)
+                cols_f.pack()
+                for ci, st in enumerate(STATE_ORDER):
+                    col = tk.Frame(cols_f, bg=BG)
+                    col.pack(side='left', padx=(0 if ci == 0 else GAPX, 0))
+                    st_lbl = tk.Label(col, text='%s · %s' % (st, STATE_CN[st]), bg=BG, fg=SUB,
+                                      font=(_UI_FONT, 9, 'bold'))
+                    st_lbl.pack(pady=(0, 3))
+                    disp = _fast_thumb(state['states'][st], bw, bh, dev, anchor_var.get(), ui_var.get(), TH)
+                    ph = ImageTk.PhotoImage(disp)
+                    photo_refs.append(ph)
+                    lbl = tk.Label(col, image=ph, bg=BG, bd=0)
+                    lbl.pack()
+                    cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH, ph=ph, tstate=st))
+                    st_spec = spec_txt + ' · ' + st
+                    for w in (col, st_lbl, lbl):
+                        try:
+                            w.configure(cursor='hand2')
+                        except Exception:
+                            pass
+                        w.bind('<ButtonPress-1>',
+                               lambda e, i=di, d=dev, s_=st_spec, t_=st: _zoom_cell_down(e, i, d, s_, t_))
+                        w.bind('<ButtonRelease-1>', _zoom_cell_up)
+            inner.update_idletasks()
+            on_conf()
+            return
+
         # 按卡片实际宽度流式排布（横屏宽卡自动换行，不重叠）
         TH = 300
         PADX, PADY = 14, 20
@@ -3146,6 +3235,9 @@ def run_gui_tk():
             _stop_play()
             return
         name = state_var.get()
+        if name == TRIPLE_STATE:
+            _stop_play()
+            return
         if name not in ('Locked', 'Unlock', 'Sleep'):
             name = 'Locked'
         per = pkg['period'] or 1.0
@@ -3230,6 +3322,8 @@ def run_gui_tk():
     def toggle_play():
         pkg = state.get('parsed')
         if pkg is None or pkg['anim_count'] <= 0:
+            return
+        if state_var.get() == TRIPLE_STATE:
             return
         if state.get('playing'):
             _stop_play()
@@ -3319,18 +3413,25 @@ def run_gui_tk():
     def on_state_change():
         if state.get('states'):
             name = state_var.get()
-            if name in state['states']:
+            if name == TRIPLE_STATE:
+                state['playing'] = False
+                _update_play_btn_state()
+                refresh()
+            elif name in state['states']:
                 state['src'] = state['states'][name]
                 state['cur_state'] = name
                 if state.get('zoom') is not None:
                     if state.get('playing'):
                         state['t0'] = time.monotonic()
+                    else:
+                        _update_play_btn_state()
                     _zoom_apply_state(name)
                     state['_zoom_state_dirty'] = True
                 elif state.get('playing'):
                     # 播放中不重建卡片控件，下一帧由 _tick_play 按新状态重渲染，切换更顺滑
                     state['t0'] = time.monotonic()
                 else:
+                    _update_play_btn_state()
                     refresh()
         _refresh_state_buttons()
 
@@ -3414,26 +3515,8 @@ def run_gui_tk():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
-    def preview_states():
-        pkg = state.get('parsed')
-        if pkg is None or not state.get('states'):
-            messagebox.showinfo('提示', '三态帧预览需要先打开一个 .tendies / .tendiex 壁纸包')
-            return
-        dev = _sel_one_dev('三态帧预览')
-        if dev is None:
-            return
-        base = os.path.splitext(state['src_name'])[0]
-        try:
-            stat_lbl.config(text='正在生成三态帧预览…')
-            stat_lbl.update_idletasks()
-            show_states_window(root, pkg, dev, base, anchor_var.get(), bool(ui_var.get()))
-            stat_lbl.config(text='已打开三态帧预览：' + dev[0])
-        except Exception as e:
-            stat_lbl.config(text='三态帧预览失败')
-            messagebox.showerror('预览失败', str(e))
-
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_preview_states):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -3590,6 +3673,10 @@ def run_gui_tk():
         root.after(2200, _pick_ipad_test)
     if os.environ.get('WALLSIM_MAC_TEST_PLAY') == '1':
         root.after(1500, toggle_play)
+    if os.environ.get('WALLSIM_MAC_TEST_STATE'):
+        _want_state = os.environ.get('WALLSIM_MAC_TEST_STATE')
+        root.after(int(os.environ.get('WALLSIM_MAC_TEST_STATE_AT', '1500')),
+                   lambda: _pick_state_btn(_want_state))
     if os.environ.get('WALLSIM_MAC_TEST_SCROLL') == '1':
         def _test_scroll():
             try:
@@ -3673,7 +3760,7 @@ def run_gui_tk():
                 idx = _zfind_cell(want)
                 c = cells[idx]
                 _t0 = time.monotonic()
-                enter_zoom(c.get('di', idx), c['dev'], c.get('spec', ''))
+                enter_zoom(c.get('di', idx), c['dev'], c.get('spec', ''), c.get('tstate'))
                 _zlog('enter[%s] cost_ms=%.0f  %s' % (c['dev'][0], (time.monotonic() - _t0) * 1000.0, _zstate_str()))
             elif tok.startswith('clickcard'):
                 parts = tok.split(':', 1)
@@ -3688,7 +3775,7 @@ def run_gui_tk():
                 e1 = _E()
                 e1.x_root = 500
                 e1.y_root = 400
-                _zoom_cell_down(e1, c.get('di', idx), c['dev'], c.get('spec', ''))
+                _zoom_cell_down(e1, c.get('di', idx), c['dev'], c.get('spec', ''), c.get('tstate'))
                 e2 = _E()
                 e2.x_root = 502
                 e2.y_root = 401
@@ -3885,6 +3972,9 @@ def run_gui_tk():
                     _f.write('play=%s\n' % state.get('playing'))
                     _f.write('cells=%d\n' % len(cells))
                     _f.write('btn=%s\n' % play_btn.cget('text'))
+                    _f.write('state=%s\n' % state_var.get())
+                    _f.write('play_state=%s\n' % play_btn.cget('state'))
+                    _f.write('triple_cells=%d\n' % sum(1 for _c in cells if _c.get('tstate')))
                     _f.write('stat=%s\n' % stat_lbl.cget('text'))
                     _f.write('orient=%s\n' % state.get('orient'))
                     _f.write('dnd=%s\n' % (TkinterDnD is not None and hasattr(root, 'drop_target_register')))
@@ -4007,12 +4097,39 @@ def run_gui_direct():
     st_frame.pack(fill='x', pady=(2, 4))
     ttk.Label(st_frame, text='状态帧：').pack(side='left')
     state_var = tk.StringVar(value='Locked')
-    state_cb = ttk.Combobox(st_frame, textvariable=state_var, values=['Locked', 'Unlock', 'Sleep'],
+    state_cb = ttk.Combobox(st_frame, textvariable=state_var, values=['Locked', 'Unlock', 'Sleep', TRIPLE_STATE],
                             state='disabled', width=10)
     state_cb.pack(side='left')
     state_cb.bind('<<ComboboxSelected>>', lambda e: on_state_change())
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
     play_btn.pack(fill='x', pady=(0, 2))
+
+    def _update_play_btn_state():
+        pkg_ = state.get('parsed')
+        if state_var.get() == TRIPLE_STATE and state.get('states'):
+            try:
+                _stop_play()
+            except Exception:
+                state['playing'] = False
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画（三态为静态帧）')
+            except Exception:
+                pass
+        elif pkg_ is not None and pkg_.get('anim_count', 0) > 0:
+            try:
+                play_btn.config(state='normal', text='▶ 播放动画')
+            except Exception:
+                pass
+        elif pkg_ is not None:
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画（此包无动画）')
+            except Exception:
+                pass
+        else:
+            try:
+                play_btn.config(state='disabled', text='▶ 播放动画')
+            except Exception:
+                pass
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     gpu_lbl.pack(anchor='w', pady=(0, 4))
 
@@ -4204,8 +4321,6 @@ def run_gui_direct():
     exp2.pack(fill='x', pady=(0, 3))
     btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
-    btn_preview_states = RoundButton(exp2, text='👁 三态帧', command=lambda: preview_states(), height=32, radius=12)
-    btn_preview_states.pack(side='left', expand=True, fill='x', padx=(6, 0))
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
@@ -4293,7 +4408,7 @@ def run_gui_direct():
             tw_l = c['title'][1]
             sw_l = c['spec'][1]
             c['item_w'] = float(max(c['tw'], tw_l, sw_l)) + 18.0
-            if row_items and row_w + gap_x + c['item_w'] > usable:
+            if row_items and (c.get('row_start') or row_w + gap_x + c['item_w'] > usable):
                 _flush(row_items, row, row_w)
                 row += 1
                 row_items = []
@@ -4390,6 +4505,7 @@ def run_gui_direct():
 
     def refresh(reset_scroll=False):
         nonlocal cells
+        state['triple_view'] = False
         src = state['src']
         if src is None:
             cells = []
@@ -4423,6 +4539,38 @@ def run_gui_direct():
             clear_gpu_cache()
         last_cfg[0] = cfg
         new_cells = []
+        triple_mode = (state_var.get() == TRIPLE_STATE and pkg is not None and bool(state.get('states')))
+        state['triple_view'] = bool(triple_mode)
+        if triple_mode:
+            # 「三态」：直接用载入时缓存的三帧（Locked / Unlock / Sleep）做缩略图，不再创建渲染器/重新渲染
+            for idx, dev in sel:
+                name = dev[0]
+                spec_rec = make_label(name, 9, False, GREEN_RGBA)
+                for ci, st in enumerate(STATE_ORDER):
+                    src_st = state['states'][st]
+                    key = (id(src_st), idx, bw, bh, anchor, with_ui, GRID_TH, orient, st)
+                    rec = img_tex_cache.get(key)
+                    if rec is None:
+                        im = fast_thumb(src_st, bw, bh, dev, anchor, with_ui, GRID_TH)
+                        tex = _gl_make_tex(gl_ctx, im)
+                        rec = (tex, im.width, im.height)
+                        img_tex_cache[key] = rec
+                    tex, tw, th = rec
+                    title_rec = make_label('%s · %s' % (st, STATE_CN[st]), 12, True, FG_RGBA)
+                    new_cells.append(dict(kind='img', idx=idx, dev=dev, tex=tex, tw=tw, TH=th,
+                                          title=title_rec, spec=spec_rec, tstate=st,
+                                          row_start=(ci == 0)))
+            cells = new_cells
+            layout_cells()
+            maxs = max(0.0, state['content_h'] - gl_h)
+            if reset_scroll:
+                state['scroll'] = 0.0
+                state['scroll_target'] = 0.0
+            else:
+                state['scroll'] = max(0.0, min(state['scroll'], maxs))
+                state['scroll_target'] = max(0.0, min(state['scroll_target'], maxs))
+            state['dirty'] = True
+            return
         for idx, dev in sel:
             name, W, H, sc, top = dev
             s = max(W / bw, H / bh)
@@ -4476,6 +4624,8 @@ def run_gui_direct():
     def toggle_play():
         pkg = state.get('parsed')
         if pkg is None or pkg['anim_count'] <= 0:
+            return
+        if state_var.get() == TRIPLE_STATE:
             return
         if state['playing']:
             _stop_play()
@@ -4575,12 +4725,20 @@ def run_gui_direct():
     def on_state_change():
         if state.get('states'):
             name = state_var.get()
-            if name in state['states']:
+            if name == TRIPLE_STATE:
+                state['playing'] = False
+                _update_play_btn_state()
+                refresh(reset_scroll=False)
+            elif name in state['states']:
+                was_triple = bool(state.get('triple_view'))
                 state['src'] = state['states'][name]
                 state['cur_state'] = name
                 state['t_frozen'] = 0.0
                 if state.get('playing'):
                     state['t0'] = time.monotonic()
+                if was_triple:
+                    _update_play_btn_state()
+                    refresh(reset_scroll=False)
                 state['dirty'] = True
 
     def export_sheet():
@@ -4660,26 +4818,8 @@ def run_gui_direct():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
-    def preview_states():
-        pkg = state.get('parsed')
-        if pkg is None or not state.get('states'):
-            messagebox.showinfo('提示', '三态帧预览需要先打开一个 .tendies / .tendiex 壁纸包')
-            return
-        dev = _sel_one_dev('三态帧预览')
-        if dev is None:
-            return
-        base = os.path.splitext(state['src_name'])[0]
-        try:
-            stat_lbl.config(text='正在生成三态帧预览…')
-            stat_lbl.update_idletasks()
-            show_states_window(root, pkg, dev, base, anchor_var.get(), bool(ui_var.get()))
-            stat_lbl.config(text='已打开三态帧预览：' + dev[0])
-        except Exception as e:
-            stat_lbl.config(text='三态帧预览失败')
-            messagebox.showerror('预览失败', str(e))
-
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_preview_states):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -5100,6 +5240,12 @@ def run_gui_direct():
             root.after(800 + _si * 150, _sel_actions[_sel])
     if os.environ.get('WALLSIM_TEST_PLAY') == '1':
         root.after(int(os.environ.get('WALLSIM_TEST_PLAY_AT', '1100')), toggle_play)
+    _test_state = os.environ.get('WALLSIM_TEST_STATE')
+    if _test_state:
+        def _test_pick_state():
+            state_var.set(_test_state)
+            on_state_change()
+        root.after(int(os.environ.get('WALLSIM_TEST_STATE_AT', '1000')), _test_pick_state)
     _resize = os.environ.get('WALLSIM_TEST_RESIZE')
     if _resize:
         root.after(500, lambda: root.geometry(_resize))
