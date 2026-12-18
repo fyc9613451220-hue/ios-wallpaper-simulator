@@ -4,6 +4,14 @@
 说明：macOS 的 .app 必须在 macOS 系统上用 PyInstaller 打包，Windows 上无法直接交叉编译。
 这个套件已经带了 macOS 适配好的源码和一键打包脚本；在你的 MacBook（M2 也可以）上跑一遍即可得到 .app。
 
+【不用自己的 Mac 也能出包】仓库已配置 GitHub Actions 云端构建（.github/workflows/build-macos.yml）：
+在 Windows 上改完 src/mac/ 下的代码并 push 到 main 后，云端会在一台 Apple Silicon 的 macOS 机器上
+自动执行与 build_mac.command 相同的 PyInstaller 打包、ad-hoc 签名并打成 ZIP（还会跑一遍 --selftest 冒烟测试）：
+- 日常最新测试包：Releases 页面的「mac-latest」（预发布、自动滚动）里的 WallpaperSimulator-macOS-arm64.zip
+- 正式发版：推送 v* 标签后，自动生成 WallpaperSimulator-vX.Y.Z-macOS-arm64.zip 并上传到对应 Release
+- 也可以到仓库的 Actions 页面手动点 “Run workflow” 触发构建
+下面第 一、二 步只有想在本机打包时才需要。
+
 一、准备（只需一次）
 1. 打开 https://www.python.org/downloads/macos/
    下载并安装 Python 3.12 或 3.13 的 macOS 64-bit universal2 安装包（安装时保持默认勾选）。
