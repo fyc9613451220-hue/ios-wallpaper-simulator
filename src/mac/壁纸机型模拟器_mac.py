@@ -2336,7 +2336,7 @@ def run_gui_tk():
     btn_orient_land.pack(side='left', expand=True, fill='x', padx=(6, 0))
     ttk.Label(left, text='横屏仅作用于 iPad / iPhone Duo 内屏', style='Sub.TLabel').pack(anchor='w', pady=(0, 1))
 
-    dev_box = ttk.Frame(left, style='Panel.TFrame', height=152)
+    dev_box = ttk.Frame(left, style='Panel.TFrame', height=192)
     dev_box.pack(fill='x', pady=(0, 1))
     dev_box.pack_propagate(False)
     grp_iphone = ttk.Frame(dev_box, style='Panel.TFrame')
@@ -2356,6 +2356,10 @@ def run_gui_tk():
 
     def _build_scroll_group(parent, title, start, count):
         outer = ttk.Frame(parent, style='Panel.TFrame')
+        # 先把「全选 / 全不选」按钮行 pack 到底部并预留高度，再让列表卡片填满剩余空间；
+        # 否则固定高度的 dev_box 里列表卡会先把高度占满，把按钮挤出可见区域。
+        bf = ttk.Frame(outer, style='Panel.TFrame')
+        bf.pack(side='bottom', fill='x', pady=(2, 1))
         card = tk.Canvas(outer, bg=PANEL, highlightthickness=0, bd=0, height=180, width=1)
         card.pack(fill='both', expand=True)
         holder = tk.Frame(card, bg=LISTBG)
@@ -2399,8 +2403,6 @@ def run_gui_tk():
             tag = ttk.Label(row, text='%d×%d pt' % (dev[1], dev[2]), style='DevTag.TLabel')
             tag.pack(side='right', padx=(0, 2))
             wheel_widgets.extend([row, cb, tag])
-        bf = ttk.Frame(outer, style='Panel.TFrame')
-        bf.pack(fill='x', pady=(2, 1))
         def _set_group(on, s=start, c=count):
             if on:
                 others = range(n_iph, n_iph + n_ipad) if s == 0 else range(0, n_iph)
