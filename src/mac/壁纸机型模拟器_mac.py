@@ -2855,28 +2855,27 @@ def run_gui_tk():
                 pass
 
     def close_zoom(silent=False):
+        nonlocal win_id
         z = state.get('zoom')
         if z is None:
             return
         state['zoom'] = None
         _zoom_cancel_timers(z)
         try:
-            # 先清空放大画布内容再收起遮罩：macOS Tk 9 下 place_forget 后下层画布偶发不重绘，
-            # 之前用 cv.pack_forget()/pack() 强制重排会导致白屏一闪；
-            # 这里改为直接让下层画布重绘并轻微滚动触发重绘，不再拆掉整块布局。
             try:
                 zoom_canvas.delete('all')
             except Exception:
                 pass
             zoom_overlay.place_forget()
             try:
-                _yv = cv.yview()
+                # macOS Tk 9 下 place_forget 后下层画布不重绘：
+                # 不再 cv.pack_forget()/pack() 拆整块布局（界面白屏一闪的来源），
+                # 只重建画布里的内层窗口 item 来强制立即重绘。
+                cv.delete(win_id)
+                _cw = max(1, cv.winfo_width())
+                win_id = cv.create_window((0, 0), window=inner, anchor='nw', width=_cw)
                 cv.update_idletasks()
-                if _yv and len(_yv) == 2 and _yv[1] > _yv[0]:
-                    cv.yview_moveto(min(1.0, _yv[0] + 1e-6))
-                    cv.yview_moveto(_yv[0])
-                cv.update_idletasks()
-                right.update_idletasks()
+                on_conf()
             except Exception:
                 pass
         except Exception:
