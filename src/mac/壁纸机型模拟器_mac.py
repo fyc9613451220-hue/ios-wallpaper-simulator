@@ -2077,13 +2077,13 @@ class RoundButton:
                 self.invoke()
 
 
-def _fit_window(root, w=1360, h=900, minw=1120, minh=720):
+def _fit_window(root, w=1360, h=980, minw=1120, minh=720):
     """按屏幕逻辑尺寸收一点初始窗口，适配 MacBook 13/14 寸屏幕。"""
     try:
         sw = root.winfo_screenwidth()
         sh = root.winfo_screenheight()
         w = max(minw, min(w, sw - 60))
-        h = max(minh, min(h, sh - 140))
+        h = max(minh, min(h, sh - 100))
     except Exception:
         pass
     root.geometry('%dx%d' % (w, h))
@@ -2126,7 +2126,7 @@ def run_gui_tk():
     style.configure('TFrame', background=BG)
     style.configure('Panel.TFrame', background=PANEL)
     style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
-    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(9)))
+    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(8)))
     style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(14), 'bold'))
     style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TCheckbutton', background=[('active', PANEL)], foreground=[('active', FG)])
@@ -2144,7 +2144,7 @@ def run_gui_tk():
     style.configure('List.TFrame', background=LISTBG)
     style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, _us(9)), padding=(0, 0))
     style.map('Dev.TCheckbutton', background=[('active', LISTBG)], foreground=[('active', FG)])
-    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(8)))
+    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(7)))
     style.configure('Tab.TButton', background=CARD, foreground=SUB, borderwidth=0,
                     font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('Tab.TButton', background=[('active', '#2d3345')])
@@ -2219,24 +2219,24 @@ def run_gui_tk():
     bh_var = tk.StringVar(value='874')
 
     # ---- 左侧控制面板
-    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 14))
+    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 10))
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
     ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
-              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(2, 6))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(1, 4))
 
-    RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=3)
-    RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
+    RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=2)
+    RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=2)
     src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    src_lbl.pack(anchor='w', pady=(6, 2))
+    src_lbl.pack(anchor='w', pady=(4, 1))
     ttk.Label(left, text='💡 拖入打开 · 点击机型卡片可放大预览（滚轮缩放）',
-              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(0, 4))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(0, 2))
 
     # 状态选择（.tendies 时可用）：三个分段按钮，播放动画时也能直接切换三态
     st_frame = ttk.Frame(left, style='Panel.TFrame')
-    st_frame.pack(fill='x', pady=(2, 4))
+    st_frame.pack(fill='x', pady=(1, 2))
     ttk.Label(st_frame, text='状态帧：').pack(side='left')
     state_var = tk.StringVar(value='Locked')
     state_btn_box = ttk.Frame(st_frame, style='Panel.TFrame')
@@ -2268,7 +2268,7 @@ def run_gui_tk():
         state_btns[_sname] = _sb
     _refresh_state_buttons()
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
-    play_btn.pack(fill='x', pady=(0, 2))
+    play_btn.pack(fill='x', pady=(0, 1))
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
@@ -2297,10 +2297,10 @@ def run_gui_tk():
             except Exception:
                 pass
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    gpu_lbl.pack(anchor='w', pady=(0, 4))
+    gpu_lbl.pack(anchor='w', pady=(0, 2))
 
     size_frame = ttk.Frame(left, style='Panel.TFrame')
-    size_frame.pack(fill='x', pady=(4, 3))
+    size_frame.pack(fill='x', pady=(2, 2))
     ttk.Label(size_frame, text='原画尺寸(pt)：').pack(side='left')
     tk.Entry(size_frame, textvariable=bw_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
              relief='flat', font=(_UI_FONT, _us(10))).pack(side='left', padx=2)
@@ -2311,21 +2311,21 @@ def run_gui_tk():
 
     # 锚点
     af = ttk.Frame(left, style='Panel.TFrame')
-    af.pack(fill='x', pady=3)
+    af.pack(fill='x', pady=2)
     ttk.Label(af, text='裁切重心：').pack(side='left')
     for txt, val in (('居中', 'center'), ('靠上', 'top'), ('靠下', 'bottom')):
         ttk.Radiobutton(af, text=txt, value=val, variable=anchor_var, command=lambda: refresh()).pack(side='left', padx=2)
     ttk.Checkbutton(left, text='叠加模拟锁屏界面（时钟 / 灵动岛 / 刘海）', variable=ui_var,
-                    command=lambda: refresh()).pack(anchor='w', pady=(3, 4))
+                    command=lambda: refresh()).pack(anchor='w', pady=(2, 2))
 
-    ttk.Separator(left).pack(fill='x', pady=4)
+    ttk.Separator(left).pack(fill='x', pady=2)
     ttk.Label(left, text='机型（选一组切换，勾选要一起对比的）', style='Sub.TLabel').pack(anchor='w')
 
     n_iph = len(IPHONE_DEVICES)
     n_ipad = len(IPAD_DEVICES)
 
     tab_bar = ttk.Frame(left, style='Panel.TFrame')
-    tab_bar.pack(fill='x', pady=(3, 3))
+    tab_bar.pack(fill='x', pady=(2, 2))
     tab_btn_iph = RoundButton(tab_bar, text='iPhone', style='TabSel.TButton',
                               command=lambda: show_tab('iphone'), height=34, radius=13)
     tab_btn_iph.pack(side='left', expand=True, fill='x')
@@ -2334,7 +2334,7 @@ def run_gui_tk():
     tab_btn_ipad.pack(side='left', expand=True, fill='x', padx=(6, 0))
 
     orient_bar = ttk.Frame(left, style='Panel.TFrame')
-    orient_bar.pack(fill='x', pady=(0, 2))
+    orient_bar.pack(fill='x', pady=(0, 1))
     ttk.Label(orient_bar, text='屏幕方向：', style='Sub.TLabel').pack(side='left')
     btn_orient_port = RoundButton(orient_bar, text='竖屏', style='TabSel.TButton',
                                   command=lambda: set_orient('portrait'), height=28, radius=10)
@@ -2342,10 +2342,10 @@ def run_gui_tk():
     btn_orient_land = RoundButton(orient_bar, text='横屏', style='Tab.TButton',
                                   command=lambda: set_orient('landscape'), height=28, radius=10)
     btn_orient_land.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    ttk.Label(left, text='横屏仅作用于 iPad / iPhone Duo 内屏', style='Sub.TLabel').pack(anchor='w', pady=(0, 3))
+    ttk.Label(left, text='横屏仅作用于 iPad / iPhone Duo 内屏', style='Sub.TLabel').pack(anchor='w', pady=(0, 1))
 
-    dev_box = ttk.Frame(left, style='Panel.TFrame', height=202)
-    dev_box.pack(fill='x', pady=(0, 2))
+    dev_box = ttk.Frame(left, style='Panel.TFrame', height=152)
+    dev_box.pack(fill='x', pady=(0, 1))
     dev_box.pack_propagate(False)
     grp_iphone = ttk.Frame(dev_box, style='Panel.TFrame')
     grp_ipad = ttk.Frame(dev_box, style='Panel.TFrame')
@@ -2408,7 +2408,7 @@ def run_gui_tk():
             tag.pack(side='right', padx=(0, 2))
             wheel_widgets.extend([row, cb, tag])
         bf = ttk.Frame(outer, style='Panel.TFrame')
-        bf.pack(fill='x', pady=(4, 2))
+        bf.pack(fill='x', pady=(2, 1))
         def _set_group(on, s=start, c=count):
             if on:
                 others = range(n_iph, n_iph + n_ipad) if s == 0 else range(0, n_iph)
@@ -2485,15 +2485,15 @@ def run_gui_tk():
 
     ttk.Separator(left).pack(fill='x', pady=4)
     btn_export_sheet = RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14)
-    btn_export_sheet.pack(fill='x', pady=3)
+    btn_export_sheet.pack(fill='x', pady=2)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
-    exp2.pack(fill='x', pady=(0, 3))
+    exp2.pack(fill='x', pady=(0, 2))
     btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    stat_lbl.pack(anchor='w', pady=(4, 0))
+    stat_lbl.pack(anchor='w', pady=(2, 0))
 
     # ---- 右侧预览
     right = ttk.Frame(root, style='TFrame')
@@ -3713,6 +3713,17 @@ def run_gui_tk():
     if os.environ.get('WALLSIM_MAC_TEST_ORIENT') in ('portrait', 'landscape'):
         _want_orient = os.environ.get('WALLSIM_MAC_TEST_ORIENT')
         root.after(1800, lambda: set_orient(_want_orient))
+    _only_name = os.environ.get('WALLSIM_MAC_TEST_ONLY')
+    if _only_name:
+        def _pick_only_test():
+            try:
+                for _k, _d in enumerate(DEVICES):
+                    dev_vars[_k].set(_only_name in _d[0])
+                refresh()
+            except Exception:
+                import traceback
+                traceback.print_exc()
+        root.after(2000, _pick_only_test)
     if os.environ.get('WALLSIM_MAC_TEST_IPAD_PICK') == '1':
         def _pick_ipad_test():
             try:
@@ -4090,7 +4101,7 @@ def run_gui_direct():
     style.configure('TFrame', background=BG)
     style.configure('Panel.TFrame', background=PANEL)
     style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
-    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(9)))
+    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(8)))
     style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(14), 'bold'))
     style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TCheckbutton', background=[('active', PANEL)], foreground=[('active', FG)])
@@ -4107,7 +4118,7 @@ def run_gui_direct():
     style.configure('List.TFrame', background=LISTBG)
     style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, _us(9)), padding=(0, 0))
     style.map('Dev.TCheckbutton', background=[('active', LISTBG)], foreground=[('active', FG)])
-    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(8)))
+    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(7)))
     style.configure('Tab.TButton', background=CARD, foreground=SUB, borderwidth=0,
                     font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('Tab.TButton', background=[('active', '#2d3345')])
@@ -4131,22 +4142,22 @@ def run_gui_direct():
     bh_var = tk.StringVar(value='874')
 
     # ---- 左侧控制面板
-    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 14))
+    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 10))
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
     ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
-              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(2, 6))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(1, 4))
 
-    RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=3)
-    RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
+    RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=2)
+    RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=2)
     src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    src_lbl.pack(anchor='w', pady=(6, 2))
+    src_lbl.pack(anchor='w', pady=(4, 1))
     ttk.Label(left, text='💡 拖入打开 · 点击机型卡片可放大预览（滚轮缩放）', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300)).pack(anchor='w', pady=(0, 4))
 
     st_frame = ttk.Frame(left, style='Panel.TFrame')
-    st_frame.pack(fill='x', pady=(2, 4))
+    st_frame.pack(fill='x', pady=(1, 2))
     ttk.Label(st_frame, text='状态帧：').pack(side='left')
     state_var = tk.StringVar(value='Locked')
     state_cb = ttk.Combobox(st_frame, textvariable=state_var, values=['Locked', 'Unlock', 'Sleep', TRIPLE_STATE],
@@ -4154,7 +4165,7 @@ def run_gui_direct():
     state_cb.pack(side='left')
     state_cb.bind('<<ComboboxSelected>>', lambda e: on_state_change())
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=32, radius=12)
-    play_btn.pack(fill='x', pady=(0, 2))
+    play_btn.pack(fill='x', pady=(0, 1))
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
@@ -4183,10 +4194,10 @@ def run_gui_direct():
             except Exception:
                 pass
     gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    gpu_lbl.pack(anchor='w', pady=(0, 4))
+    gpu_lbl.pack(anchor='w', pady=(0, 2))
 
     size_frame = ttk.Frame(left, style='Panel.TFrame')
-    size_frame.pack(fill='x', pady=(4, 3))
+    size_frame.pack(fill='x', pady=(2, 2))
     ttk.Label(size_frame, text='原画尺寸(pt)：').pack(side='left')
     bw_entry = tk.Entry(size_frame, textvariable=bw_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
                         relief='flat', font=(_UI_FONT, _us(10)))
@@ -4201,7 +4212,7 @@ def run_gui_direct():
         _e.bind('<FocusOut>', lambda ev: refresh(reset_scroll=False))
 
     af = ttk.Frame(left, style='Panel.TFrame')
-    af.pack(fill='x', pady=3)
+    af.pack(fill='x', pady=2)
     ttk.Label(af, text='裁切重心：').pack(side='left')
     for txt, val in (('居中', 'center'), ('靠上', 'top'), ('靠下', 'bottom')):
         ttk.Radiobutton(af, text=txt, value=val, variable=anchor_var,
@@ -4209,14 +4220,14 @@ def run_gui_direct():
     ttk.Checkbutton(left, text='叠加模拟锁屏界面（时钟 / 灵动岛 / 刘海）', variable=ui_var,
                     command=lambda: refresh(reset_scroll=False)).pack(anchor='w', pady=(3, 4))
 
-    ttk.Separator(left).pack(fill='x', pady=4)
+    ttk.Separator(left).pack(fill='x', pady=2)
     ttk.Label(left, text='机型（选一组切换，勾选要一起对比的）', style='Sub.TLabel').pack(anchor='w')
 
     n_iph = len(IPHONE_DEVICES)
     n_ipad = len(IPAD_DEVICES)
 
     tab_bar = ttk.Frame(left, style='Panel.TFrame')
-    tab_bar.pack(fill='x', pady=(3, 3))
+    tab_bar.pack(fill='x', pady=(2, 2))
     tab_btn_iph = RoundButton(tab_bar, text='iPhone', style='TabSel.TButton',
                               command=lambda: show_tab('iphone'), height=34, radius=13)
     tab_btn_iph.pack(side='left', expand=True, fill='x')
@@ -4225,7 +4236,7 @@ def run_gui_direct():
     tab_btn_ipad.pack(side='left', expand=True, fill='x', padx=(6, 0))
 
     orient_bar = ttk.Frame(left, style='Panel.TFrame')
-    orient_bar.pack(fill='x', pady=(0, 2))
+    orient_bar.pack(fill='x', pady=(0, 1))
     ttk.Label(orient_bar, text='屏幕方向：', style='Sub.TLabel').pack(side='left')
     btn_orient_port = RoundButton(orient_bar, text='竖屏', style='TabSel.TButton',
                                   command=lambda: set_orient('portrait'), height=28, radius=10)
@@ -4233,10 +4244,10 @@ def run_gui_direct():
     btn_orient_land = RoundButton(orient_bar, text='横屏', style='Tab.TButton',
                                   command=lambda: set_orient('landscape'), height=28, radius=10)
     btn_orient_land.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    ttk.Label(left, text='横屏仅作用于 iPad / iPhone Duo 内屏', style='Sub.TLabel').pack(anchor='w', pady=(0, 3))
+    ttk.Label(left, text='横屏仅作用于 iPad / iPhone Duo 内屏', style='Sub.TLabel').pack(anchor='w', pady=(0, 1))
 
-    dev_box = ttk.Frame(left, style='Panel.TFrame', height=202)
-    dev_box.pack(fill='x', pady=(0, 2))
+    dev_box = ttk.Frame(left, style='Panel.TFrame', height=152)
+    dev_box.pack(fill='x', pady=(0, 1))
     dev_box.pack_propagate(False)
     grp_iphone = ttk.Frame(dev_box, style='Panel.TFrame')
     grp_ipad = ttk.Frame(dev_box, style='Panel.TFrame')
@@ -4315,7 +4326,7 @@ def run_gui_direct():
             cb.pack(anchor='w', fill='x')
             wheel_widgets.append(cb)
         bf = ttk.Frame(outer, style='Panel.TFrame')
-        bf.pack(fill='x', pady=(4, 2))
+        bf.pack(fill='x', pady=(2, 1))
         ba = RoundButton(bf, text=title + ' 全选', command=lambda: _set_group(True, start, count), height=30, radius=11)
         ba.pack(side='left', expand=True, fill='x')
         bn = RoundButton(bf, text=title + ' 全不选', command=lambda: _set_group(False, start, count), height=30, radius=11)
@@ -4368,15 +4379,15 @@ def run_gui_direct():
 
     ttk.Separator(left).pack(fill='x', pady=4)
     btn_export_sheet = RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14)
-    btn_export_sheet.pack(fill='x', pady=3)
+    btn_export_sheet.pack(fill='x', pady=2)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
-    exp2.pack(fill='x', pady=(0, 3))
+    exp2.pack(fill='x', pady=(0, 2))
     btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
-    stat_lbl.pack(anchor='w', pady=(4, 0))
+    stat_lbl.pack(anchor='w', pady=(2, 0))
 
     # ---- 右侧：Tk Frame 作为 OpenGL 子窗口的容器
     right = ttk.Frame(root, style='TFrame')
