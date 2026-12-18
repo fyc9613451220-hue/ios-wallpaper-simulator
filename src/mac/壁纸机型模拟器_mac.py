@@ -50,7 +50,23 @@ def _first_font(*cands):
     for p in cands:
         if p and os.path.exists(p):
             return p
-    return cands[-1] if cands else ''
+    return ''
+
+
+def _scan_cjk_font():
+    """在常见字体目录里找任意一款支持中文的字体（云端 CI 可能没有系统自带中文字体）。"""
+    keys = ('pingfang', 'heiti', 'hiragino', 'songti', 'stheit', 'notosanssc',
+            'notosanscjk', 'sourcehansans', 'arialunicode')
+    for d in (os.path.expanduser('~/Library/Fonts'), '/Library/Fonts',
+              '/System/Library/Fonts', '/System/Library/Fonts/Supplemental'):
+        try:
+            for fn in sorted(os.listdir(d)):
+                low = fn.lower().replace(' ', '')
+                if any(k in low for k in keys):
+                    return os.path.join(d, fn)
+        except Exception:
+            pass
+    return ''
 
 
 if _IS_MAC:
@@ -61,9 +77,12 @@ if _IS_MAC:
                          '/System/Library/Fonts/PingFang.ttc')
     F_CN = _first_font('/System/Library/Fonts/STHeiti Light.ttc',
                        '/System/Library/Fonts/PingFang.ttc',
-                       '/System/Library/Fonts/Hiragino Sans GB.ttc')
+                       '/System/Library/Fonts/Hiragino Sans GB.ttc') or _scan_cjk_font()
     F_CNB = _first_font('/System/Library/Fonts/STHeiti Medium.ttc',
-                        '/System/Library/Fonts/PingFang.ttc', F_BOLD)
+                        '/System/Library/Fonts/PingFang.ttc',
+                        '/System/Library/Fonts/Hiragino Sans GB.ttc') or _scan_cjk_font() or F_CN
+    if not F_BOLD:
+        F_BOLD = F_CNB
 else:
     _UI_FONT = 'Microsoft YaHei UI'
     F_BOLD = r'C:\Windows\Fonts\seguisb.ttf'

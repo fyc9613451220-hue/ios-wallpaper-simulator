@@ -54,6 +54,15 @@ jobs:
             echo "exe=/opt/homebrew/bin/python3.12" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Install CJK font (for headless selftest)
+        run: |
+          set -euo pipefail
+          # runner 可能没有自带中文字体，--selftest 绘制中文标签需要一款 CJK 字体
+          mkdir -p "$HOME/Library/Fonts"
+          curl -fsSL -o "$HOME/Library/Fonts/NotoSansSC-Regular.otf" "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf"
+          curl -fsSL -o "$HOME/Library/Fonts/NotoSansSC-Bold.otf" "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf"
+          ls -l "$HOME/Library/Fonts"
+
       - name: Install dependencies
         run: |
           set -euo pipefail
