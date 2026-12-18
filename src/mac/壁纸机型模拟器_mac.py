@@ -53,20 +53,26 @@ def _first_font(*cands):
     return ''
 
 
-def _scan_cjk_font():
-    """在常见字体目录里找任意一款支持中文的字体（云端 CI 可能没有系统自带中文字体）。"""
+def _scan_cjk_fonts():
+    """在常见字体目录里列出支持中文的字体（云端 CI 可能没有系统自带中文字体）。"""
     keys = ('pingfang', 'heiti', 'hiragino', 'songti', 'stheit', 'notosanssc',
             'notosanscjk', 'sourcehansans', 'arialunicode')
+    out = []
     for d in (os.path.expanduser('~/Library/Fonts'), '/Library/Fonts',
               '/System/Library/Fonts', '/System/Library/Fonts/Supplemental'):
         try:
             for fn in sorted(os.listdir(d)):
                 low = fn.lower().replace(' ', '')
                 if any(k in low for k in keys):
-                    return os.path.join(d, fn)
+                    out.append(os.path.join(d, fn))
         except Exception:
             pass
-    return ''
+    return out
+
+
+def _scan_cjk_font():
+    lst = _scan_cjk_fonts()
+    return lst[0] if lst else ''
 
 
 if _IS_MAC:
@@ -91,17 +97,38 @@ else:
 
 
 def _load_font(path, size):
-    """跨平台加载字体；字体缺失时退回 PIL 默认字体，不让界面启动失败。"""
-    try:
-        return ImageFont.truetype(path, size)
-    except Exception:
-        try:
-            return ImageFont.truetype(path, size, index=0)
-        except Exception:
+    """跨平台加载字体；字体缺失/不可用时依次尝试扫描到的中文字体，最后退回 PIL 默认字体。"""
+    def _try(p):
+        if not p:
+            return None
+        for kw in ({}, {'index': 0}):
             try:
-                return ImageFont.load_default(size=size)
+                return ImageFont.truetype(p, size, **kw)
             except Exception:
-                return ImageFont.load_default()
+                pass
+        return None
+
+    def _is_ft(f):
+        try:
+            return f is not None and isinstance(f, ImageFont.FreeTypeFont)
+        except Exception:
+            return f is not None
+
+    f = _try(path)
+    if _is_ft(f):
+        return f
+    for alt in _scan_cjk_fonts():
+        if alt == path:
+            continue
+        fa = _try(alt)
+        if _is_ft(fa):
+            return fa
+    if f is not None:
+        return f
+    try:
+        return ImageFont.load_default(size=size)
+    except Exception:
+        return ImageFont.load_default()
 
 # (名称, 宽pt, 高pt, @x, 顶部形态)
 IPHONE_DEVICES = [
@@ -1770,6 +1797,12 @@ def _selftest():
     except Exception as e:
         print('FAIL: PyAV 不可用:', e)
         return 1
+    print('fonts:', F_CN, '|', F_CNB, '|', F_BOLD)
+    try:
+        print('fonts found:', _scan_cjk_fonts()[:6])
+        print('loaded font:', type(_load_font(F_CNB, 20)).__name__)
+    except Exception as _fe:
+        print('font diag error:', _fe)
     W, H = 120, 260
     tile = Image.new('RGBA', (240, 520), (0, 0, 0, 0))
     tp = tile.load()
