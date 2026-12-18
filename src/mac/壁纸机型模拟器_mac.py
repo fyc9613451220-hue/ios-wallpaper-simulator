@@ -730,6 +730,60 @@ def export_device_animation(pkg, dev, out_path, anchor='center', with_ui=True,
     return out_path, n, float(rate), dur, 'MP4（H.264 三态对比，%d 帧，%g fps，%d×%d）' % (n, float(rate), pw, ph)
 
 
+def show_states_window(root, pkg, dev, base='', anchor='center', with_ui=True, title=''):
+    """软件内单机型三态帧预览：弹出窗口并排显示 Locked / Unlock / Sleep 三帧（高清渲染，自适应屏幕大小）。"""
+    import base64
+    import tkinter as tk
+    tt = title or ('%s · %s 三态帧' % (base, dev[0]))
+    sheet = build_state_sheet(pkg, dev, anchor, with_ui, tt, thumb_h=760)
+    try:
+        sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    except Exception:
+        sw, sh = 1920, 1080
+    max_w, max_h = int(sw * 0.92), int(sh * 0.86)
+    disp = sheet
+    if disp.width > max_w or disp.height > max_h:
+        k = min(max_w / float(disp.width), max_h / float(disp.height))
+        disp = disp.resize((max(1, int(disp.width * k)), max(1, int(disp.height * k))), Image.LANCZOS)
+    buf = io.BytesIO()
+    disp.save(buf, 'PNG')
+    b64 = base64.b64encode(buf.getvalue())
+    try:
+        photo = tk.PhotoImage(data=b64)
+    except Exception:
+        photo = tk.PhotoImage(data=b64.decode('ascii'))
+    win = tk.Toplevel(root)
+    win.title('三态帧预览 · ' + dev[0])
+    win.configure(bg='#12141a')
+    lbl = tk.Label(win, image=photo, bg='#12141a', bd=0, highlightthickness=0)
+    lbl.image = photo
+    win._photo_ref = photo
+    lbl.pack()
+    win.bind('<Escape>', lambda e: win.destroy())
+    win.update_idletasks()
+    ww, wh = win.winfo_reqwidth(), win.winfo_reqheight()
+    try:
+        rx, ry = root.winfo_rootx(), root.winfo_rooty()
+        rw, rh = root.winfo_width(), root.winfo_height()
+        x = rx + (rw - ww) // 2
+        y = ry + (rh - wh) // 2
+    except Exception:
+        x = y = 100
+    x = max(0, min(x, sw - ww - 10))
+    y = max(0, min(y, sh - wh - 40))
+    win.geometry('+%d+%d' % (x, y))
+    try:
+        win.transient(root)
+    except Exception:
+        pass
+    try:
+        win.focus_set()
+        win.lift()
+    except Exception:
+        pass
+    return win
+
+
 # ---------------------------------------------------------------- .tendies / .tendiex 解析
 class TendiexPasswordRequired(Exception):
     pass
@@ -2387,9 +2441,11 @@ def run_gui_tk():
     btn_export_sheet.pack(fill='x', pady=3)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
     exp2.pack(fill='x', pady=(0, 3))
-    btn_export_states = RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12)
+    btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
-    btn_export_video = RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12)
+    btn_preview_states = RoundButton(exp2, text='👁 三态帧', command=lambda: preview_states(), height=32, radius=12)
+    btn_preview_states.pack(side='left', expand=True, fill='x', padx=(6, 0))
+    btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(4, 0))
@@ -3358,8 +3414,26 @@ def run_gui_tk():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
+    def preview_states():
+        pkg = state.get('parsed')
+        if pkg is None or not state.get('states'):
+            messagebox.showinfo('提示', '三态帧预览需要先打开一个 .tendies / .tendiex 壁纸包')
+            return
+        dev = _sel_one_dev('三态帧预览')
+        if dev is None:
+            return
+        base = os.path.splitext(state['src_name'])[0]
+        try:
+            stat_lbl.config(text='正在生成三态帧预览…')
+            stat_lbl.update_idletasks()
+            show_states_window(root, pkg, dev, base, anchor_var.get(), bool(ui_var.get()))
+            stat_lbl.config(text='已打开三态帧预览：' + dev[0])
+        except Exception as e:
+            stat_lbl.config(text='三态帧预览失败')
+            messagebox.showerror('预览失败', str(e))
+
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_preview_states):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -4128,9 +4202,11 @@ def run_gui_direct():
     btn_export_sheet.pack(fill='x', pady=3)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
     exp2.pack(fill='x', pady=(0, 3))
-    btn_export_states = RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12)
+    btn_export_states = RoundButton(exp2, text='🖼 三态图…', command=lambda: export_states(), height=32, radius=12)
     btn_export_states.pack(side='left', expand=True, fill='x')
-    btn_export_video = RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12)
+    btn_preview_states = RoundButton(exp2, text='👁 三态帧', command=lambda: preview_states(), height=32, radius=12)
+    btn_preview_states.pack(side='left', expand=True, fill='x', padx=(6, 0))
+    btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(4, 0))
@@ -4584,8 +4660,26 @@ def run_gui_direct():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
+    def preview_states():
+        pkg = state.get('parsed')
+        if pkg is None or not state.get('states'):
+            messagebox.showinfo('提示', '三态帧预览需要先打开一个 .tendies / .tendiex 壁纸包')
+            return
+        dev = _sel_one_dev('三态帧预览')
+        if dev is None:
+            return
+        base = os.path.splitext(state['src_name'])[0]
+        try:
+            stat_lbl.config(text='正在生成三态帧预览…')
+            stat_lbl.update_idletasks()
+            show_states_window(root, pkg, dev, base, anchor_var.get(), bool(ui_var.get()))
+            stat_lbl.config(text='已打开三态帧预览：' + dev[0])
+        except Exception as e:
+            stat_lbl.config(text='三态帧预览失败')
+            messagebox.showerror('预览失败', str(e))
+
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_preview_states):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
