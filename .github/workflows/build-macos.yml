@@ -77,7 +77,7 @@ jobs:
           "$PY" -m PyInstaller --noconfirm --clean --windowed \
             --name "壁纸机型模拟器" \
             --osx-bundle-identifier com.doubao.wallsim \
-            --collect-all tkinterdnd2 --collect-all pyglet --collect-all av \
+            --collect-all tkinterdnd2 --collect-all pyglet --collect-all av --collect-all PIL --hidden-import PIL._imagingft \
             --exclude-module numpy --exclude-module PIL._avif --exclude-module PIL.AvifImagePlugin \
             --hidden-import Crypto.Cipher.AES --hidden-import Crypto.Util.Counter \
             --hidden-import Crypto.Protocol.KDF --hidden-import Crypto.Hash.HMAC --hidden-import Crypto.Hash.SHA1 \

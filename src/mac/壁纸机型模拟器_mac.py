@@ -1801,6 +1801,16 @@ def _selftest():
     try:
         print('fonts found:', _scan_cjk_fonts()[:6])
         print('loaded font:', type(_load_font(F_CNB, 20)).__name__)
+        try:
+            import PIL._imagingft as _ftmod
+            print('PIL._imagingft:', _ftmod.__file__)
+        except Exception as _ie:
+            print('PIL._imagingft FAILED:', repr(_ie))
+        try:
+            _tf = ImageFont.truetype(F_CNB, 20)
+            print('truetype:', type(_tf).__name__)
+        except Exception as _te:
+            print('truetype FAILED:', repr(_te))
     except Exception as _fe:
         print('font diag error:', _fe)
     W, H = 120, 260
