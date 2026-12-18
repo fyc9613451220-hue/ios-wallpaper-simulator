@@ -3,3 +3,4 @@ pyglet
 tkinterdnd2
 pycryptodome
 pyinstaller
+av

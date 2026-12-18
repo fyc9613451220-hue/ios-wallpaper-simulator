@@ -19,9 +19,9 @@
 - **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；用 **Locked / Unlock / Sleep** 三个分段按钮切换状态帧并播放 / 暂停动画，播放中也能直接切换；滚动页面、拖动窗口时动画不中断。
 - **单机型放大预览**：在网格里点击任意机型卡片即可放大查看单机型细节（原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角按钮退出；放大状态下也能切换状态帧、播放动画。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
-- **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等。
+- **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等；iPhone 18 Pro / 18 Pro Max 使用更小的新尺寸灵动岛（15.66 × 6.07 mm，约 95 × 37 pt）。
 - **拖放与导入**：支持直接把文件拖进窗口，或通过按钮打开 `.tendies`、`.tendiex`、PNG / JPG 预览图。
-- **对比与导出**：可设置原画尺寸、裁切重心（居中 / 靠上 / 靠下）、是否叠加模拟锁屏界面，并一键导出多机型对比图。
+- **对比与导出**：可设置原画尺寸、裁切重心（居中 / 靠上 / 靠下）、是否叠加模拟锁屏界面，并一键导出多机型对比图；只勾选 1 个机型时还可导出该机型的 Locked / Unlock / Sleep 三态并排对比图，以及当前状态帧的一轮动画视频（MP4，缺少视频编码库时回退 GIF）。
 - **GPU 渲染**：Windows 版使用 OpenGL 直绘渲染，核显与独显均可使用（需要显卡驱动支持 OpenGL）；OpenGL 不可用时自动回退到 Tk 图片模式。macOS 版使用 Tk 控制面板 + pyglet 离屏 OpenGL 合成。
 - **只保留可升级到 iOS / iPadOS 18+ 的机型**，启动时按需加载 `.tendiex` 解密库，降低启动开销。
 
@@ -34,7 +34,7 @@
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
 | 完整版（单文件） | [`WallpaperSimulator-v1.1.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器.exe`，启动更快 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -57,6 +57,15 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 `v1.1.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 
 ## 更新日志
+
+### v1.1.0 覆盖更新（2026-12-18）
+
+- **新增单机型「三态对比图」导出**：只勾选 1 个机型时，点击「🖼 三态对比图…」即可导出该机型的 Locked / Unlock / Sleep 三态并排对比图（含标题、机型、分辨率、缩放比例和页脚说明）。
+- **新增单机型「动画视频」导出**：只勾选 1 个机型时，点击「🎬 动画视频…」可把当前状态帧的一轮动画导出为 MP4（H.264，最长 15 秒 / 360 帧，帧率按时长自动匹配）；环境里没有视频编码库或保存为 `.gif` 时自动回退为 GIF 动图。
+- **修复 iPhone 18 Pro / 18 Pro Max 灵动岛尺寸**：按苹果官方尺寸图改为 15.66 × 6.07 mm（约 95 × 37 pt），比 17 Pro 的 20.76 mm（126 × 37 pt）窄约 25%；此前误用了旧款的大号灵动岛。
+- **左侧面板布局收紧**：合并提示文字、压缩行距、显卡信息缩短为一行，新增的导出按钮在默认窗口大小下即可看到；默认窗口高度由 880 调整为 900。
+- **依赖新增 PyAV（`av`）**：用于导出 H.264 MP4；`requirements.txt`、`build_windows.bat`、`build_windows_fast.bat` 与 macOS 云端构建工作流同步加入。
+- **Windows 版重新打包**：`WallpaperSimulator-v1.1.0-Windows-x64.exe`（单文件）与 `WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`（快速版，解压后运行 `壁纸机型模拟器_快速版.exe`）均已基于最新源码构建；`SHA256SUMS.txt` 同步更新。
 
 ### v1.1.0（Windows + macOS）
 
@@ -81,6 +90,7 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 4. 点「状态帧」的 **Locked / Unlock / Sleep** 分段按钮切换三态（Windows 版与 macOS 版一致），点击「播放动画」预览动态效果；可调整原画尺寸、裁切重心和「叠加模拟锁屏界面」。
 5. 点击任意机型卡片可进入**单机型放大预览**（滚轮缩放、按住拖动平移、双击复位，Esc 或右上角「退出放大」返回）。
 6. 点击「导出对比图…」保存当前所有已选机型的对比图。
+7. 只勾选 1 个机型时，可点击「三态对比图…」导出该机型的 Locked / Unlock / Sleep 三态对比图，或点击「动画视频…」导出当前状态帧的一轮动画（MP4；缺少视频编码时会存为 GIF）。
 
 ## 配套工具：tendies ↔ tendiex 转换器
 
@@ -183,6 +193,7 @@ bash build_mac.command
 - [pyglet](https://github.com/pyglet/pyglet) — BSD-3-Clause
 - [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2) — MIT License
 - [PyCryptodome](https://github.com/Legrandin/pycryptodome) — BSD-2-Clause / Public Domain
+- [PyAV](https://github.com/PyAV-Org/PyAV) / 内置 FFmpeg 动态库 — BSD-3-Clause / LGPL-2.1+
 - [PyInstaller](https://github.com/pyinstaller/pyinstaller) — GPL-2.0-or-later with bootloader exception
 
 ## 许可

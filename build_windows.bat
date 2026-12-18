@@ -13,7 +13,7 @@ if %errorlevel%==0 (
 )
 
 %PY% -m pip install --upgrade pip
-%PY% -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller
+%PY% -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller av
 
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
