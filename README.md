@@ -18,7 +18,7 @@
 | ![Windows 三态预览](docs/screenshot-windows-triple.jpg) | ![macOS 三态预览](docs/screenshot-macos-triple.jpg) |
 | **macOS 多机型三态（标签只显示一次）** | **macOS 单张状态卡放大预览** |
 | ![macOS 多机型三态](docs/screenshot-macos-multi.jpg) | ![macOS 放大预览](docs/screenshot-macos-zoom.jpg) |
-| **Windows 三态放大预览** | **Windows 多机型三态** |
+| **Windows 单张状态卡放大预览** | **Windows 多机型三态** |
 | ![Windows 放大预览](docs/screenshot-windows-zoom.jpg) | ![Windows 多机型三态](docs/screenshot-windows-multi.jpg) |
 
 ## 功能特性
