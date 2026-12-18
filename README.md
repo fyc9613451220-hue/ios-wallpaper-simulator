@@ -50,6 +50,8 @@
 xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 ```
 
+- **不用自己的 Mac 也能拿到新包**：仓库已配置 GitHub Actions 云端构建（[`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml)）。在 Windows 上改完 `src/mac/` 的代码并 push 到 `main`，GitHub 的 Apple Silicon 云端机器会自动打包、ad-hoc 签名并更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)，直接下载 [`WallpaperSimulator-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/mac-latest/WallpaperSimulator-macOS-arm64.zip) 即可（测试包，可能比正式版新）；推送 `v*` 标签时则自动生成 `WallpaperSimulator-vX.Y.Z-macOS-arm64.zip` 并上传到对应的正式 Release。
+
 ### 文件校验
 
 `v1.1.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
@@ -131,10 +133,21 @@ bash build_mac.command
 
 脚本会检查带 tkinter 的 Python、安装依赖并生成 `dist_mac/壁纸机型模拟器.app`，最后执行 ad-hoc 签名。详细说明见 [`src/mac/使用说明_mac.txt`](src/mac/使用说明_mac.txt)。
 
+**云端自动构建（不需要本地 Mac）**：仓库里的 [`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml) 在 GitHub 托管的 Apple Silicon macOS 机器上执行与 `build_mac.command` 相同的 PyInstaller 参数，随后 ad-hoc 签名、跑一遍 `--selftest` 冒烟测试，再用 `ditto` 打成 ZIP 并附上 SHA256。触发方式：
+
+- 推送到 `main` 且改动包含 `src/mac/**` 或该 workflow 文件（自动运行）；
+- 在仓库 **Actions → Build macOS App → Run workflow** 手动触发；
+- 推送 `v*` 标签：自动上传 `WallpaperSimulator-vX.Y.Z-macOS-arm64.zip` 到对应的 GitHub Release。
+
+日常（非标签）构建的产物会上传到 Actions 的 Artifacts，并同步更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)（文件名固定为 `WallpaperSimulator-macOS-arm64.zip`，每次覆盖更新）。
+
 ## 目录结构
 
 ```text
 .
+├── .github/
+│   └── workflows/
+│       └── build-macos.yml
 ├── README.md
 ├── LICENSE
 ├── requirements.txt
