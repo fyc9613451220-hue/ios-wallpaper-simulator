@@ -28,6 +28,8 @@
 - **横竖屏预览**：iPad 全系与 iPhone Duo 内屏支持竖屏 / 横屏切换。
 - **壁纸三态与动画**：解析 `.tendies` 与加密 `.tendiex`（按提示输入密码）；用 **Locked / Unlock / Sleep** 三个分段按钮切换状态帧并播放 / 暂停动画，播放中也能直接切换；滚动页面、拖动窗口时动画不中断。状态帧一栏还提供 **「三态」** 选项：同时并排查看每个已选机型的 Locked / Unlock / Sleep 三帧；初始/暂停时直接显示载入壁纸包缓存的高清三帧，点「播放动画」后三列按同一时间轴同步播放动画（放大预览也能同步播放）。
 - **单机型放大预览**：在网格里点击任意机型卡片即可放大查看单机型细节（原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角按钮退出；放大状态下也能切换状态帧、播放动画。
+- **状态动画**：状态帧一栏新增 **「状态动画」** 选项，按 `.tendies` / `.tendiex` 包内的 `stateTransitions` 规则循环播放「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」完整过渡动画（含弹簧缓动与全天候减暗），任意壁纸包都能直接预览。
+- **单机型状态动画批量导出**：只勾选 1 个机型后，点击 **「🎬 单机型状态动画（可批量）…」** 可一次选择多个 `.tendies` / `.tendiex` 壁纸包，为每个包分别导出一段「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」循环视频（MP4，后台线程渲染并显示进度；缺少视频编码库时回退 GIF）。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等；iPhone 18 Pro / 18 Pro Max 使用更小的新尺寸灵动岛（15.66 × 6.07 mm，约 95 × 37 pt）。
 - **拖放与导入**：支持直接把文件拖进窗口，或通过按钮打开 `.tendies`、`.tendiex`、PNG / JPG 预览图。
@@ -38,14 +40,14 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.1.0`）。
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.2.0`）。
 
 ### Windows
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 完整版（单文件） | [`WallpaperSimulator-v1.1.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
+| 完整版（单文件） | [`WallpaperSimulator-v1.2.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.2.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.2.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.2.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -53,7 +55,7 @@
 
 ### macOS（Apple Silicon）
 
-- [`WallpaperSimulator-v1.1.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.1.0-macOS-arm64.zip)
+- [`WallpaperSimulator-v1.2.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.2.0-macOS-arm64.zip)
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -65,9 +67,21 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ### 文件校验
 
-`v1.1.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+`v1.2.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 
 ## 更新日志
+
+### v1.2.0（2026-12-18，正式版：状态动画 / 单机型状态动画批量导出 / 真机锁屏 UI / 画质增强 / Mac 自适应网格）
+
+版本号由 `v1.1.0` 升级为 **`v1.2.0`**，汇总发布此前多轮更新：
+
+- **新增「状态动画」状态帧**：状态帧一栏新增第 5 个选项 **「状态动画」**，按壁纸包 `stateTransitions` 定义的弹簧参数与时长，循环播放「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」完整过渡；锁定界面透明度、解锁桌面状态栏与全天候减暗随过渡进度平滑变化。任意壁纸包（即使没有显式 `stateTransitions`）都会用默认弹簧时长合成过渡，保证可直接播放。
+- **新增「🎬 单机型状态动画（可批量）…」导出**：只勾选 1 个机型时，可一次多选多个 `.tendies` / `.tendiex` 壁纸包，为每个包各导出一段「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」循环视频（MP4 H.264，后台线程渲染并显示进度；缺少编码库时回退 GIF；加密包逐个提示密码、取消即跳过，同名文件自动加 `_2`）。
+- **锁屏 / 状态栏 UI 更接近真机**：锁屏大时钟改为直接贴内嵌的真机截图抠出字形；状态栏信号 / Wi-Fi / 电池、手电筒与相机按钮改用真机图标与矢量绘制（电池保留真机绿色，按机型适配刘海 / 灵动岛）；日期自动显示中文月日星期；按真机样式去掉锁屏小锁头；全天候（Sleep）只减暗壁纸、锁屏文字保持清晰。
+- **画质增强（v8 / v9）**：缓存缩放只允许「由大图缩小」并用 LANCZOS 收尾，旋转/缩放不再越画越糊；OpenGL 动态图层加入 Catmull-Rom 双三次采样（4×4 texel），缩放、旋转与亚像素位移保持线条锐利；灵动岛胶囊、刘海与听筒条改为 4× 超采样绘制后 LANCZOS 缩回，消除边缘锯齿。
+- **macOS 预览区自适应网格（v10 / v11）**：按实际字体宽度测量每张卡片的机型名与规格，自动选择能铺满预览区的列数；列数 ≥ 3 时用等宽 grid 铺满整个预览区，左右不再留大片黑边；只选 1~2 个机型时居中紧凑排布并自动放大。全选 38 个机型等一屏放不下、需要滚动时，优先选择多列（缩短滚动），不再退化成单列超长列表；横屏模式同样适用。
+- **运行日志与崩溃捕获**：新增 `app.log`（Windows：`%LOCALAPPDATA%\壁纸机型模拟器\logs\app.log`；macOS：`~/Library/Logs/壁纸机型模拟器/app.log`，超过 2 MB 自动轮转），记录启动、GPU、导出等关键信息，并捕获主线程 / 子线程 / Tk 回调未处理异常，方便排查闪退问题。
+- **发行包更新**：`WallpaperSimulator-v1.2.0-Windows-x64.exe`、`WallpaperSimulator-v1.2.0-Windows-x64-fast.zip`、`WallpaperSimulator-v1.2.0-macOS-arm64.zip` 与 `SHA256SUMS.txt` 全部基于 v1.2.0 源码重新打包；README 截图同步更新为 `Tokyo_Ghoul.tendies`（东京喰种 / 金木）壁纸包实拍。
 
 ### v1.1.0 覆盖更新（2026-12-18，第六轮：三态缩略/放大裁切坐标修复 + 软件实拍截图入 README）
 
