@@ -22,7 +22,7 @@
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等；iPhone 18 Pro / 18 Pro Max 使用更小的新尺寸灵动岛（15.66 × 6.07 mm，约 95 × 37 pt）。
 - **拖放与导入**：支持直接把文件拖进窗口，或通过按钮打开 `.tendies`、`.tendiex`、PNG / JPG 预览图。
 - **对比与导出**：可设置原画尺寸、裁切重心（居中 / 靠上 / 靠下）、是否叠加模拟锁屏界面，并一键导出多机型对比图；只勾选 1 个机型时还可导出该机型的 Locked / Unlock / Sleep 三态并排对比图，以及**三态并排同步动画视频**（Locked / Unlock / Sleep 三列同时间轴播放，原画高清渲染，H.264 MP4，最长 15 秒；缺少视频编码库时回退 GIF）。三态动画在后台线程渲染，导出期间界面不卡顿并显示进度。
-- **软件内三态帧同看**：点状态帧一栏的 **「三态」** 选项，主预览会为每个已勾选机型并排显示 Locked / Unlock / Sleep 三张状态卡（直接使用载入时已生成的缓存帧，不重新渲染、不卡顿）；点击任意一张状态卡可放大查看该状态帧。
+- **软件内三态帧同看**：点状态帧一栏的 **「三态」** 选项，主预览会为每个已勾选机型并排显示 Locked / Unlock / Sleep 三张状态卡（直接使用载入时已生成的高清缓存帧，不重新渲染、不卡顿；只勾选 1 个机型时自动放大显示）；点击任意一张状态卡可放大查看该状态帧。
 - **GPU 渲染**：Windows 版使用 OpenGL 直绘渲染，核显与独显均可使用（需要显卡驱动支持 OpenGL）；OpenGL 不可用时自动回退到 Tk 图片模式。macOS 版使用 Tk 控制面板 + pyglet 离屏 OpenGL 合成。
 - **只保留可升级到 iOS / iPadOS 18+ 的机型**，启动时按需加载 `.tendiex` 解密库，降低启动开销。
 
@@ -58,6 +58,15 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 `v1.1.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 
 ## 更新日志
+
+### v1.1.0 覆盖更新（2026-12-18，第三轮：三态高清 / 单机型三态放大 / Mac 字号与 Esc 退出 / 横屏适配）
+
+- **三态预览（小图与放大）全面高清**：载入 `.tendies` / `.tendiex` 时，Locked / Unlock / Sleep 三态缓存帧改为按 **3× 分辨率** 渲染（`STATE_CACHE_SCALE = 3.0`），缩略图与放大预览在缩小显示时使用 LANCZOS 重采样；Windows 与 macOS 的三态小图和放大查看都明显更清晰，不再是低分辨率糊图。
+- **单机型三态自动放大**：只勾选 1 个机型并选「三态」时，该机型的三张状态卡会自动放大显示（最高约 560px 高）；多机型时保持紧凑网格。Windows 版网格改为动态行高，放大后不再与下一行重叠。
+- **iPad 与 iPhone Duo 内屏横屏不再超出窗口**：单机型三态与多机型三态都按可用宽度自动限制卡片高度，iPad Pro 13″、iPhone Duo 内屏等宽机型横屏时完整显示在窗口内。
+- **macOS 界面字号加大并适配 13 寸屏**：macOS 版全局字号放大到 1.25×，左侧面板加宽到 380px 并收紧行距与间距，默认窗口高度 980px，13 寸 MacBook 上左栏（含底部导出区）完整可见。
+- **修复 macOS 退出放大预览白屏/残留**：按 Esc 或点退出按钮时不再拆掉整块画布重排，改为只重建画布内层窗口 item 强制立即重绘；退出后界面立即恢复，不白屏一闪、也不留下残留的放大画面。
+- **Windows / macOS 同步重新打包**：`WallpaperSimulator-v1.1.0-Windows-x64.exe`、`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`、`WallpaperSimulator-v1.1.0-macOS-arm64.zip` 与 `SHA256SUMS.txt` 全部覆盖更新（版本号仍为 v1.1.0）。
 
 ### v1.1.0 覆盖更新（2026-12-18，第二轮：三态动画 / 软件内三态帧 / 抗锯齿 / 线程导出）
 

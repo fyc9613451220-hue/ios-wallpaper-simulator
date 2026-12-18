@@ -1,3 +1,3 @@
-fca805a003d30344a168c086a0de0e082b9f8ce3287124aaf37d793818ad60de  WallpaperSimulator-v1.1.0-Windows-x64.exe
-bab220b04cd05cb5139ce1f9de0189ebe9aa2333e6208a228c3e6f81fbf0be22  WallpaperSimulator-v1.1.0-Windows-x64-fast.zip
-c5bb1b4847c1af083ef56eec0a69da01f2962a3f79b53c7167ec7b6f71f08bd3  WallpaperSimulator-v1.1.0-macOS-arm64.zip
+48a12a1520ba03b24fc4aa533ac104ecf99ab6327414cbf48ef97d576b7df277  WallpaperSimulator-v1.1.0-Windows-x64.exe
+3a7fe1c50a1af732587dc06336c7fbc9d62dab5cddf28be3d188836a0cc32d1f  WallpaperSimulator-v1.1.0-Windows-x64-fast.zip
+5a5188b0675da6fff3a1c8e6e4714bca9975df5a6e1e0f4e54f7034b48926623  WallpaperSimulator-v1.1.0-macOS-arm64.zip
