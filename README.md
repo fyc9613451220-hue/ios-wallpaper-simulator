@@ -62,7 +62,8 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 - **「动画视频」升级为三态对比高清动画**：单机型「🎬 动画视频…」改为 Locked / Unlock / Sleep 三列并排、同一时间轴同步播放（每列带状态标题、分辨率与缩放说明），直接从原画素材按 1100px 高度重新渲染（不再从 1× 逻辑分辨率缩略图放大）；默认一轮动画最长 15 秒、最高 24 fps，H.264 MP4（crf 16，preset veryfast），无编码库或保存为 `.gif` 时回退 GIF。
 - **导出视频时界面不再无响应**：三态动画改为后台线程渲染，主界面保持可操作，状态栏实时显示「正在渲染三态动画 i/n（xx%）…」，导出期间三个导出按钮临时禁用，完成后恢复并提示文件信息。
-- **机型圆角抗锯齿**：屏幕圆角遮罩（`device_mask`）改为 4× 超采样生成后 LANCZOS 缩小，主预览、放大预览、对比图与导出视频/动图中的机型边缘都有多级半透明过渡，消除锯齿；圆角描边贴片同样 4× 超采样生成。
+- **机型圆角抗锯齿**：屏幕圆角遮罩（`device_mask`）改为 4× 超采样生成后 LANCZOS 缩小，主预览、放大预览、对比图与导出视频/动图中的机型边缘都有多级半透明过渡，消除锯齿。
+- **导出去掉机型描边（白边）**：三态对比图、三态对比动画与多机型对比图不再在机型圆角处绘制浅色描边线，避免导出后圆角看起来有一圈白边。
 - **`--selftest` 升级为真实冒烟测试**：用合成的 1 秒动画壁纸包自动验证三态对比图、三态对比 MP4（PyAV/libx264）与圆角抗锯齿，GitHub Actions 的 macOS 云端构建会运行；macOS 工作流同步加入 `av` 依赖与 `--collect-all av`。
 - **Windows 与 macOS 同步**：两端源码均已更新并重新打包（`WallpaperSimulator-v1.1.0-Windows-x64.exe`、`WallpaperSimulator-v1.1.0-Windows-x64-fast.zip`、`WallpaperSimulator-v1.1.0-macOS-arm64.zip`），`SHA256SUMS.txt` 同步更新。
 

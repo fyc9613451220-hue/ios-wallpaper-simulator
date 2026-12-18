@@ -427,8 +427,6 @@ def build_sheet(src, base_w, base_h, devices, anchor='center', with_ui=True,
             dr.text((cx, y + 40), it['line2'], font=f2, fill=(130, 170, 140), anchor='ma')
             sy = y + LABEL_H
             sheet.paste(it['img'], (x, sy), it['img'] if it['img'].mode == 'RGBA' else None)
-            dr.rounded_rectangle([x - 1, sy - 1, x + it['tw'], sy + it['img'].height],
-                                 radius=10, outline=(70, 76, 92), width=1)
             x += it['tw'] + GAP
         y += rh + GAP
     return sheet
@@ -506,7 +504,6 @@ def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
     dr.text((sheet_w - PAD, 32), note, font=fs, fill=(150, 156, 170), anchor='ra')
     x = (sheet_w - row_w) // 2
     y0 = HEAD
-    bs, bpad = _make_border_sprite(tw + 2, th + 2, 10)
     for it in cols:
         cx = x + tw // 2
         dr.text((cx, y0), it['state'], font=f1, fill=(235, 238, 245), anchor='ma')
@@ -515,7 +512,6 @@ def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
         dr.text((cx, y0 + 52), line2, font=f3, fill=(130, 170, 140), anchor='ma')
         sy = y0 + LABEL_H
         sheet.paste(it['img'], (x, sy), it['img'])
-        sheet.paste(bs, (x - 1 - bpad, sy - 1 - bpad), bs)
         dr.text((cx, sy + th + 8), STATE_CN[it['state']], font=f2, fill=(140, 146, 160), anchor='ma')
         x += tw + GAP
     dr.text((PAD, sheet_h - PAD // 2 - 4), foot, font=f2, fill=(120, 126, 140), anchor='ls')
@@ -560,7 +556,7 @@ def _state_video_template(pkg, dev, tw, th, anchor, with_ui, title):
         dr.text((cx, y0 + int(round(64 * k))), line2, font=f3, fill=(130, 170, 140), anchor='ma')
     dr.text((PAD, sheet_h - int(round(18 * k))), foot, font=f2, fill=(120, 126, 140), anchor='ls')
     slots = [(x0 + i * (tw + GAP), HEAD + LABEL_H) for i in range(3)]
-    border_sprite = _make_border_sprite(tw + 2, th + 2, max(4, int(round(tw / 50.0))))
+    border_sprite = None   # 不再绘制机型描边（导出图/视频的圆角处不要浅色描边线）
     return tmpl, slots, border_sprite
 
 
