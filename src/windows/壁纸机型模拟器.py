@@ -15,6 +15,8 @@ import zlib
 import ctypes
 import xml.etree.ElementTree as ET
 import zipfile
+import queue
+import threading
 
 _FAES = _FAESCounter = _FPBKDF2 = _FHMAC = _FSHA1 = None
 _HAVE_FAES = None
@@ -138,20 +140,24 @@ def corner_radius(W, top, H=None):
 
 
 def device_mask(size, top, radius):
-    """按机型生成屏幕 alpha 遮罩。duo_outer 左边缘直角、右边缘圆角。"""
+    """按机型生成屏幕 alpha 遮罩（4× 超采样抗锯齿，圆角边缘不再有锯齿）。duo_outer 左边缘直角、右边缘圆角。"""
     w, h = max(1, int(size[0])), max(1, int(size[1]))
-    mask = Image.new('L', (w, h), 0)
-    d = ImageDraw.Draw(mask)
-    r = max(0, int(round(radius)))
-    r = min(r, w // 2, h // 2)
+    ss = 4
+    W2, H2 = w * ss, h * ss
+    mask2 = Image.new('L', (W2, H2), 0)
+    d = ImageDraw.Draw(mask2)
+    r = max(0, int(round(radius))) * ss
+    r = min(r, W2 // 2, H2 // 2)
     if top == 'duo_outer':
         # 左侧圆角放到画布外，形成左边直角、右边圆角的 D 型外屏
-        d.rounded_rectangle([-r * 2 - 2, 0, w - 1, h - 1], radius=max(1, r), fill=255)
+        d.rounded_rectangle([-r * 2 - 2 * ss, 0, W2 - 1, H2 - 1], radius=max(1, r), fill=255)
     elif r > 0:
-        d.rounded_rectangle([0, 0, w - 1, h - 1], radius=max(1, r), fill=255)
+        d.rounded_rectangle([0, 0, W2 - 1, H2 - 1], radius=max(1, r), fill=255)
     else:
-        d.rectangle([0, 0, w - 1, h - 1], fill=255)
-    return mask
+        d.rectangle([0, 0, W2 - 1, H2 - 1], fill=255)
+    if ss == 1:
+        return mask2
+    return mask2.resize((w, h), Image.LANCZOS)
 
 
 def effective_device(dev, orient='portrait'):
@@ -428,30 +434,57 @@ def build_sheet(src, base_w, base_h, devices, anchor='center', with_ui=True,
     return sheet
 
 
-# ---------------------------------------------------------------- 单机型三态对比图 / 动画视频导出
+# ---------------------------------------------------------------- 单机型三态对比图 / 三态对比动画导出
 SHEET_BG = (18, 20, 26)
 STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏'}
+STATE_ORDER = ('Locked', 'Unlock', 'Sleep')
 
 
 def _safe_fname(s):
     return re.sub(r'[\\/:*?"<>|\s]+', '_', str(s)).strip('_')
 
 
-def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
-                      per_row_width=1900, thumb_h=760):
-    """单机型三态对比图：同一机型并排展示 .tendies / .tendiex 包的 Locked / Unlock / Sleep 三帧（t=0）。"""
+def _make_border_sprite(w, h, radius, color=(70, 76, 92), width=1, pad=2):
+    """生成抗锯齿圆角描边贴片（4× 超采样后缩小），返回 (RGBA 贴片, 外扩 pad)。只需生成一次，每帧直接贴。"""
+    ss = 4
+    ov = Image.new('RGBA', ((w + pad * 2) * ss, (h + pad * 2) * ss), (0, 0, 0, 0))
+    od = ImageDraw.Draw(ov)
+    od.rounded_rectangle([pad * ss, pad * ss, (pad + w) * ss - 1, (pad + h) * ss - 1],
+                         radius=int(round(radius * ss)), outline=color + (255,),
+                         width=max(1, int(round(width * ss))))
+    ov = ov.resize((w + pad * 2, h + pad * 2), Image.LANCZOS)
+    return ov, pad
+
+
+def _device_info_lines(dev, base_w, base_h):
+    """和 simulate_device 一致的机型信息两行文字（高清重渲染的导出用）。"""
     name, W, H, sc, top = dev
-    states = ('Locked', 'Unlock', 'Sleep')
+    s = max(W / base_w, H / base_h)
+    line1 = '%d×%dpt @%dx' % (W, H, sc)
+    line2 = '缩放 %.1f%%' % (s * 100)
+    crop_v = (1 - H / (base_h * s)) * 100
+    crop_h = (1 - W / (base_w * s)) * 100
+    if crop_v > 0.05:
+        line2 += '  上下裁 %.1f%%' % crop_v
+    if crop_h > 0.05:
+        line2 += '  左右裁 %.1f%%' % crop_h
+    if abs(crop_v) <= 0.05 and abs(crop_h) <= 0.05:
+        line2 += '  不裁切'
+    return line1, line2
+
+
+def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
+                      per_row_width=1900, thumb_h=1000):
+    """单机型三态对比图：同一机型并排展示 Locked / Unlock / Sleep 三帧（t=0）。
+    用 ThumbRenderer 直接从原画素材高清渲染（不再从 1× 逻辑分辨率放大）。"""
+    name, W, H, sc, top = dev
     PAD, GAP, HEAD, LABEL_H, FOOT = 40, 34, 74, 84, 34
     col_max = (per_row_width - GAP * 2) // 3
     th = min(thumb_h, max(140, int(round(col_max * H / W))))
     tw = max(1, int(round(W * th / H)))
-    cols = []
-    for st in states:
-        frame = render_tendies_frame(pkg, st, 0.0)
-        screen, l1, l2 = simulate_device(frame, pkg['W'], pkg['H'], dev, anchor, with_ui)
-        disp = screen.resize((tw, th), Image.LANCZOS)
-        cols.append(dict(state=st, img=disp, line1=l1, line2=l2))
+    line1, line2 = _device_info_lines(dev, pkg['W'], pkg['H'])
+    tr = ThumbRenderer(pkg, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True)
+    cols = [dict(state=st, img=tr.render(st, 0.0)) for st in STATE_ORDER]
 
     ft = ImageFont.truetype(F_CNB, 30)
     fs = ImageFont.truetype(F_CN, 15)
@@ -459,7 +492,7 @@ def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
     f2 = ImageFont.truetype(F_CN, 13)
     f3 = ImageFont.truetype(F_CNB, 13)
     note = '状态帧：Locked 锁屏 / Unlock 解锁 / Sleep 息屏（动画首帧 t=0，非真机截图）'
-    foot = '设备：%s · 原画 %d×%d → 等比铺满 + 裁切%s' % (
+    foot = '设备：%s · 原画 %d×%d → 等比铺满 + 裁切%s · 原画素材高清渲染' % (
         name, pkg['W'], pkg['H'], ' + 模拟锁屏界面叠加' if with_ui else '')
     probe = ImageDraw.Draw(Image.new('RGB', (8, 8)))
     row_w = tw * 3 + GAP * 2
@@ -473,37 +506,84 @@ def build_state_sheet(pkg, dev, anchor='center', with_ui=True, title='',
     dr.text((sheet_w - PAD, 32), note, font=fs, fill=(150, 156, 170), anchor='ra')
     x = (sheet_w - row_w) // 2
     y0 = HEAD
+    bs, bpad = _make_border_sprite(tw + 2, th + 2, 10)
     for it in cols:
         cx = x + tw // 2
         dr.text((cx, y0), it['state'], font=f1, fill=(235, 238, 245), anchor='ma')
-        dr.text((cx, y0 + 32), '%s · %s' % (STATE_CN[it['state']], it['line1']),
+        dr.text((cx, y0 + 32), '%s · %s' % (STATE_CN[it['state']], line1),
                 font=f2, fill=(160, 168, 184), anchor='ma')
-        dr.text((cx, y0 + 52), it['line2'], font=f3, fill=(130, 170, 140), anchor='ma')
+        dr.text((cx, y0 + 52), line2, font=f3, fill=(130, 170, 140), anchor='ma')
         sy = y0 + LABEL_H
-        sheet.paste(it['img'], (x, sy), it['img'] if it['img'].mode == 'RGBA' else None)
-        dr.rounded_rectangle([x - 1, sy - 1, x + tw, sy + th],
-                             radius=10, outline=(70, 76, 92), width=1)
+        sheet.paste(it['img'], (x, sy), it['img'])
+        sheet.paste(bs, (x - 1 - bpad, sy - 1 - bpad), bs)
         dr.text((cx, sy + th + 8), STATE_CN[it['state']], font=f2, fill=(140, 146, 160), anchor='ma')
         x += tw + GAP
     dr.text((PAD, sheet_h - PAD // 2 - 4), foot, font=f2, fill=(120, 126, 140), anchor='ls')
     return sheet
 
 
-def _anim_frame_rgb(pkg, dev, state_name, t, anchor='center', with_ui=True):
-    """渲染一帧动画并合成到机型画布（透明圆角铺到深色底上，方便写进视频）。"""
-    frame = render_tendies_frame(pkg, state_name, t)
-    screen, _l1, _l2 = simulate_device(frame, pkg['W'], pkg['H'], dev, anchor, with_ui)
-    W, H = dev[1], dev[2]
-    rgb = Image.new('RGB', (W, H), SHEET_BG)
-    rgb.paste(screen, (0, 0), screen if screen.mode == 'RGBA' else None)
-    return rgb
+def _state_video_template(pkg, dev, tw, th, anchor, with_ui, title):
+    """三态对比视频的静态模板：标题、三列状态标签、页脚。返回 (模板 RGB, 三列左上角坐标, 列宽, 列高)。"""
+    name, W, H, sc, top = dev
+    k = max(0.35, th / 1100.0)
+    PAD = int(round(46 * k))
+    GAP = int(round(34 * k))
+    HEAD = int(round(84 * k))
+    LABEL_H = int(round(100 * k))
+    FOOT = int(round(54 * k))
+    ft = ImageFont.truetype(F_CNB, max(15, int(round(33 * k))))
+    fs = ImageFont.truetype(F_CN, max(10, int(round(17 * k))))
+    f1 = ImageFont.truetype(F_CNB, max(13, int(round(27 * k))))
+    f2 = ImageFont.truetype(F_CN, max(10, int(round(16 * k))))
+    f3 = ImageFont.truetype(F_CNB, max(10, int(round(15 * k))))
+    note = 'Locked 锁屏 / Unlock 解锁 / Sleep 息屏 · 同一时间轴同步播放（非真机截图）'
+    foot = '设备：%s · 原画 %d×%d → 等比铺满 + 裁切%s · 原画素材高清渲染' % (
+        name, pkg['W'], pkg['H'], ' + 模拟锁屏界面叠加' if with_ui else '')
+    line1, line2 = _device_info_lines(dev, pkg['W'], pkg['H'])
+    row_w = tw * 3 + GAP * 2
+    probe = ImageDraw.Draw(Image.new('RGB', (8, 8)))
+    need_w = int(max(probe.textlength(title, font=ft) + probe.textlength(note, font=fs) + PAD * 3,
+                     probe.textlength(foot, font=f2) + PAD * 2))
+    sheet_w = max(row_w + PAD * 2, int(round(1280 * k)), need_w)
+    sheet_h = HEAD + LABEL_H + th + FOOT
+    tmpl = Image.new('RGB', (sheet_w, sheet_h), SHEET_BG)
+    dr = ImageDraw.Draw(tmpl)
+    dr.text((PAD, int(round(26 * k))), title, font=ft, fill=(240, 242, 248))
+    dr.text((sheet_w - PAD, int(round(38 * k))), note, font=fs, fill=(150, 156, 170), anchor='ra')
+    y0 = HEAD
+    x0 = (sheet_w - row_w) // 2
+    for i, st in enumerate(STATE_ORDER):
+        cx = x0 + i * (tw + GAP) + tw // 2
+        dr.text((cx, y0), st, font=f1, fill=(235, 238, 245), anchor='ma')
+        dr.text((cx, y0 + int(round(40 * k))), '%s · %s' % (STATE_CN[st], line1),
+                font=f2, fill=(160, 168, 184), anchor='ma')
+        dr.text((cx, y0 + int(round(64 * k))), line2, font=f3, fill=(130, 170, 140), anchor='ma')
+    dr.text((PAD, sheet_h - int(round(18 * k))), foot, font=f2, fill=(120, 126, 140), anchor='ls')
+    slots = [(x0 + i * (tw + GAP), HEAD + LABEL_H) for i in range(3)]
+    border_sprite = _make_border_sprite(tw + 2, th + 2, max(4, int(round(tw / 50.0))))
+    return tmpl, slots, border_sprite
 
 
-def export_device_animation(pkg, dev, state_name, out_path, anchor='center', with_ui=True,
-                            fps=30, max_duration=15.0, max_frames=360, progress=None):
-    """导出一个机型的动画视频（当前状态帧的一轮动画，最长 max_duration 秒）。
+def _compose_state_video_frame(tmpl, slots, tw, th, renderer, t, border_sprite=None):
+    """在模板上贴入三态同一时刻 t 的高清画面，得到一帧完整的对比画面（RGB）。"""
+    frame = tmpl.copy()
+    for (sx, sy), st in zip(slots, STATE_ORDER):
+        im = renderer.render(st, t)
+        frame.paste(im, (sx, sy), im)
+    if border_sprite is not None:
+        bs, bpad = border_sprite
+        for (sx, sy) in slots:
+            frame.paste(bs, (sx - 1 - bpad, sy - 1 - bpad), bs)
+    return frame
+
+
+def export_device_animation(pkg, dev, out_path, anchor='center', with_ui=True,
+                            fps=30, max_duration=15.0, max_frames=360, progress=None,
+                            thumb_h=1100, title=''):
+    """导出一个机型的「Locked / Unlock / Sleep 三态对比」动画视频（一轮动画，最长 max_duration 秒）。
+    - 三列并排、同一时间轴同步播放，从原画素材按 thumb_h 高清渲染；
+    - .mp4 用 PyAV（内置 libx264，crf 16）；环境里没有 av 或指定 .gif 时回退写成较小尺寸的 GIF 动图。
     返回 (实际保存路径, 帧数, 帧率, 时长秒, 说明文字)。
-    .mp4 用 PyAV（内置 libx264 编码）；环境里没有 av 或指定 .gif 时写成 GIF 动图。
     """
     period = float(pkg.get('period') or 1.0)
     dur = max(0.5, min(period if period > 0 else 1.0, float(max_duration)))
@@ -518,31 +598,28 @@ def export_device_animation(pkg, dev, state_name, out_path, anchor='center', wit
         fps = min(fps, 12)
         dur_g = min(dur, 8.0)
         n = max(2, min(int(round(dur_g * fps)), 96))
+        th = min(int(thumb_h), 560)
+        tr = ThumbRenderer(pkg, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True)
+        tmpl, slots, border_sprite = _state_video_template(pkg, dev, tr.tw, th, anchor, with_ui, title)
         frames = []
         for i in range(n):
-            img = _anim_frame_rgb(pkg, dev, state_name, dur_g * i / n, anchor, with_ui)
-            frames.append(img.convert('P', palette=Image.ADAPTIVE, colors=128))
+            frame = _compose_state_video_frame(tmpl, slots, tr.tw, th, tr, dur_g * i / n, border_sprite)
+            frames.append(frame.convert('P', palette=Image.ADAPTIVE, colors=128))
             if progress:
                 progress(i + 1, n)
         frames[0].save(out_path, save_all=True, append_images=frames[1:],
                        duration=max(20, int(round(1000.0 * dur_g / n))), loop=0, optimize=True)
-        return out_path, n, n / dur_g, dur_g, 'GIF 动图（%d 帧）' % n
+        return out_path, n, n / dur_g, dur_g, 'GIF 动图（三态对比，%d 帧）' % n
 
     import av
     from fractions import Fraction
     n = max(2, min(int(round(dur * fps)), int(max_frames)))
     rate = Fraction(n, 1) / Fraction(dur).limit_denominator(1000)
-    first = _anim_frame_rgb(pkg, dev, state_name, 0.0, anchor, with_ui)
-    w, h = first.size
+    th = int(thumb_h)
+    tr = ThumbRenderer(pkg, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True)
+    tmpl, slots, border_sprite = _state_video_template(pkg, dev, tr.tw, th, anchor, with_ui, title)
+    w, h = tmpl.size
     pw, ph = w + (w & 1), h + (h & 1)      # yuv420p 要求宽高为偶数
-
-    def _even(img):
-        if img.size == (pw, ph):
-            return img
-        bg = Image.new('RGB', (pw, ph), SHEET_BG)
-        bg.paste(img, (0, 0))
-        return bg
-
     container = av.open(out_path, mode='w')
     try:
         stream = container.add_stream('libx264', rate=rate)
@@ -554,10 +631,14 @@ def export_device_animation(pkg, dev, state_name, out_path, anchor='center', wit
             stream.width = pw
             stream.height = ph
             stream.pix_fmt = 'yuv420p'
-        stream.options = {'crf': '18', 'preset': 'veryfast'}
+        stream.options = {'crf': '16', 'preset': 'veryfast'}
         for i in range(n):
-            img = first if i == 0 else _anim_frame_rgb(pkg, dev, state_name, dur * i / n, anchor, with_ui)
-            vf = av.VideoFrame.from_image(_even(img)).reformat(format='yuv420p')
+            frame = _compose_state_video_frame(tmpl, slots, tr.tw, th, tr, dur * i / n, border_sprite)
+            if (pw, ph) != frame.size:
+                bg = Image.new('RGB', (pw, ph), SHEET_BG)
+                bg.paste(frame, (0, 0))
+                frame = bg
+            vf = av.VideoFrame.from_image(frame).reformat(format='yuv420p')
             for packet in stream.encode(vf):
                 container.mux(packet)
             if progress:
@@ -566,7 +647,7 @@ def export_device_animation(pkg, dev, state_name, out_path, anchor='center', wit
             container.mux(packet)
     finally:
         container.close()
-    return out_path, n, float(rate), dur, 'MP4（H.264，%d 帧，%g fps）' % (n, float(rate))
+    return out_path, n, float(rate), dur, 'MP4（H.264 三态对比，%d 帧，%g fps，%d×%d）' % (n, float(rate), pw, ph)
 
 
 # ---------------------------------------------------------------- .tendies / .tendiex 解析
@@ -1626,17 +1707,59 @@ def render_tendies_states(pkg_path, out_dir):
 
 # ---------------------------------------------------------------- 自测模式
 def _selftest():
-    default = r'D:\Tools\iOS壁纸工具\输出\金木壁纸\_preview_T16_NC\pkg_Locked.jpg'
-    if not os.path.exists(default):
-        print('SKIP: no sample')
-        return 0
-    src = Image.open(default).convert('RGB').resize((402, 874), Image.LANCZOS)
-    sheet = build_sheet(src, 402, 874, DEVICES[:3], 'center', True, '自测')
-    out = os.path.join(os.environ.get('TEMP', '.'), 'wall_sim_selftest.jpg')
-    sheet.save(out, quality=90)
-    print('OK', out, sheet.size)
-    return 0
+    """无素材冒烟测试：合成一个 1 秒动画的最小壁纸包，验证三态对比图、三态对比视频与圆角抗锯齿。"""
+    import tempfile
+    try:
+        import av
+        print('PyAV', av.__version__)
+    except Exception as e:
+        print('FAIL: PyAV 不可用:', e)
+        return 1
+    W, H = 120, 260
+    tile = Image.new('RGBA', (240, 520), (0, 0, 0, 0))
+    tp = tile.load()
+    for yy in range(520):
+        for xx in range(240):
+            a = 255 if (40 < xx < 200 and 40 < yy < 480) else 0
+            tp[xx, yy] = ((xx * 3) % 256, (yy * 2) % 256, 160, a)
+    buf = io.BytesIO()
+    tile.save(buf, 'PNG')
+    png = buf.getvalue()
 
+    class _Z:
+        def read(self, name):
+            return png
+
+    layer = dict(id='b', w=W, h=H, x=W / 2.0, y=H / 2.0, z=0, op=1.0, rot=0.0,
+                 anims=[dict(kp='position',
+                             vals=[(W * 0.35, H / 2.0), (W * 0.65, H / 2.0)], duration=1.0,
+                             speed=1.0, auto=False, rep_inf=False)],
+                 asset='b/base.png')
+    pkg = dict(z=_Z(), W=W, H=H, back_rgb=(12, 14, 20),
+               groups=[([layer], {}), ([], {}), ([], {})],
+               period=1.0, anim_count=1, orig={}, resized={})
+    dev = next(d for d in DEVICES if d[0].startswith('iPhone 18 Pro ('))
+    td = tempfile.gettempdir()
+    sheet = build_state_sheet(pkg, dev, 'center', True, '自测', per_row_width=900, thumb_h=420)
+    out1 = os.path.join(td, 'wall_sim_selftest_sheet.jpg')
+    sheet.save(out1, quality=90)
+    print('OK sheet', out1, sheet.size)
+    out2 = os.path.join(td, 'wall_sim_selftest.mp4')
+    out_path, n, fpsy, dury, note = export_device_animation(
+        pkg, dev, out2, 'center', True, fps=10, max_duration=0.5, max_frames=6,
+        thumb_h=420, title='自测')
+    if not str(out_path).lower().endswith('.mp4') or not os.path.exists(out_path) or os.path.getsize(out_path) < 1000:
+        print('FAIL: MP4 导出失败 ->', out_path)
+        return 1
+    print('OK video', out_path, note)
+    r = corner_radius(dev[1], dev[4], dev[2])
+    m = device_mask((220, 480), dev[4], max(1, round(r * 480 / dev[2])))
+    levels = len(set(m.getdata()))
+    if levels < 8:
+        print('FAIL: 圆角 mask 抗锯齿级数不足', levels)
+        return 1
+    print('OK mask AA alpha levels', levels)
+    return 0
 
 # ---------------------------------------------------------------- GUI 圆角按钮控件
 class RoundButton:
@@ -2072,11 +2195,14 @@ def run_gui_tk():
         refresh()
 
     ttk.Separator(left).pack(fill='x', pady=4)
-    RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14).pack(fill='x', pady=3)
+    btn_export_sheet = RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14)
+    btn_export_sheet.pack(fill='x', pady=3)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
     exp2.pack(fill='x', pady=(0, 3))
-    RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12).pack(side='left', expand=True, fill='x')
-    RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12).pack(side='left', expand=True, fill='x', padx=(6, 0))
+    btn_export_states = RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12)
+    btn_export_states.pack(side='left', expand=True, fill='x')
+    btn_export_video = RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12)
+    btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(4, 0))
 
@@ -2489,18 +2615,26 @@ def run_gui_tk():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
+    def _set_export_btns(enabled):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
+            try:
+                _b.configure(state='normal' if enabled else 'disabled')
+            except Exception:
+                pass
+
     def export_video(path=None):
         pkg = state.get('parsed')
         if pkg is None or not state.get('states'):
-            messagebox.showinfo('提示', '动画视频需要先打开一个 .tendies / .tendiex 壁纸包')
+            messagebox.showinfo('提示', '三态对比视频需要先打开一个 .tendies / .tendiex 壁纸包')
             return
         if pkg.get('anim_count', 0) <= 0:
-            messagebox.showinfo('提示', '这个壁纸包里没有动画，导出不了动画视频')
+            messagebox.showinfo('提示', '这个壁纸包里没有动画，导出不了三态对比视频')
             return
-        dev = _sel_one_dev('动画视频')
+        if state.get('_exporting_video'):
+            return
+        dev = _sel_one_dev('三态对比视频')
         if dev is None:
             return
-        st_name = state_var.get() if state_var.get() in ('Locked', 'Unlock', 'Sleep') else 'Locked'
         base = os.path.splitext(state['src_name'])[0]
         if path is None:
             try:
@@ -2508,29 +2642,68 @@ def run_gui_tk():
                 ext, ftypes = '.mp4', [('MP4 视频', '*.mp4'), ('GIF 动图', '*.gif')]
             except Exception:
                 ext, ftypes = '.gif', [('GIF 动图', '*.gif')]
-            default_name = '动画_%s_%s_%s%s' % (base[:24], _safe_fname(dev[0]), st_name, ext)
+            default_name = '三态动画_%s_%s%s' % (base[:24], _safe_fname(dev[0]), ext)
             path = filedialog.asksaveasfilename(
-                title='导出动画视频（单机型 · 当前状态帧 %s · 一轮动画）' % st_name,
+                title='导出三态对比动画视频（单机型 × Locked / Unlock / Sleep 同步动画）',
                 defaultextension=ext, initialfile=default_name, filetypes=ftypes)
             if not path:
                 return
 
-        def _prog(i, n):
-            try:
-                stat_lbl.config(text='正在导出动画帧 %d/%d…' % (i, n))
-                stat_lbl.update_idletasks()
-            except Exception:
-                pass
+        state['_exporting_video'] = True
+        _set_export_btns(False)
+        stat_lbl.config(text='正在渲染三态动画…')
+        q = queue.Queue()
+        job = dict(anchor=anchor_var.get(), ui=bool(ui_var.get()),
+                   title='%s · %s 三态对比动画' % (base, dev[0]))
 
-        try:
-            out, n, fpsy, dury, note = export_device_animation(
-                pkg, dev, st_name, path, anchor_var.get(), bool(ui_var.get()), progress=_prog)
+        def _worker():
+            try:
+                res = export_device_animation(
+                    pkg, dev, path, job['anchor'], job['ui'],
+                    progress=lambda i, n: q.put(('prog', i, n)),
+                    title=job['title'])
+            except Exception as e:
+                q.put(('err', e))
+            else:
+                q.put(('ok', res))
+
+        def _finish(ok, payload):
+            state['_exporting_video'] = False
+            _set_export_btns(True)
+            if not ok:
+                stat_lbl.config(text='导出失败')
+                messagebox.showerror('导出失败', str(payload))
+                return
+            out, n, fpsy, dury, note = payload
             stat_lbl.config(text='已导出：%s（%s）' % (os.path.basename(out), note))
             if os.path.normcase(os.path.abspath(out)) != os.path.normcase(os.path.abspath(path)):
                 messagebox.showinfo('已改存为 GIF 动图',
                                     '当前环境没有可用的 MP4 编码器，已改为导出 GIF 动图：\n' + out)
-        except Exception as e:
-            messagebox.showerror('导出失败', str(e))
+
+        def _poll():
+            last = None
+            try:
+                while True:
+                    item = q.get_nowait()
+                    if item[0] == 'prog':
+                        last = item
+                    elif item[0] == 'ok':
+                        _finish(True, item[1])
+                        return
+                    else:
+                        _finish(False, item[1])
+                        return
+            except queue.Empty:
+                pass
+            if last is not None:
+                _i, _n = last[1], last[2]
+                stat_lbl.config(text='正在渲染三态动画 %d/%d（%d%%）…' % (
+                    _i, _n, int(round(_i * 100.0 / max(1, _n)))))
+            if state.get('_exporting_video'):
+                root.after(80, _poll)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        root.after(60, _poll)
 
     # ---- 拖放打开文件（Windows）
     def _handle_dropped(p):
@@ -2889,11 +3062,14 @@ def run_gui_direct():
         refresh()
 
     ttk.Separator(left).pack(fill='x', pady=4)
-    RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14).pack(fill='x', pady=3)
+    btn_export_sheet = RoundButton(left, text='💾 导出对比图…', style='Accent.TButton', command=lambda: export_sheet(), height=36, radius=14)
+    btn_export_sheet.pack(fill='x', pady=3)
     exp2 = ttk.Frame(left, style='Panel.TFrame')
     exp2.pack(fill='x', pady=(0, 3))
-    RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12).pack(side='left', expand=True, fill='x')
-    RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12).pack(side='left', expand=True, fill='x', padx=(6, 0))
+    btn_export_states = RoundButton(exp2, text='🖼 三态对比图…', command=lambda: export_states(), height=32, radius=12)
+    btn_export_states.pack(side='left', expand=True, fill='x')
+    btn_export_video = RoundButton(exp2, text='🎬 动画视频…', command=lambda: export_video(), height=32, radius=12)
+    btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(4, 0))
 
@@ -3576,18 +3752,26 @@ def run_gui_direct():
         except Exception as e:
             messagebox.showerror('导出失败', str(e))
 
+    def _set_export_btns(enabled):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video):
+            try:
+                _b.configure(state='normal' if enabled else 'disabled')
+            except Exception:
+                pass
+
     def export_video(path=None):
         pkg = state.get('parsed')
         if pkg is None or not state.get('states'):
-            messagebox.showinfo('提示', '动画视频需要先打开一个 .tendies / .tendiex 壁纸包')
+            messagebox.showinfo('提示', '三态对比视频需要先打开一个 .tendies / .tendiex 壁纸包')
             return
         if pkg.get('anim_count', 0) <= 0:
-            messagebox.showinfo('提示', '这个壁纸包里没有动画，导出不了动画视频')
+            messagebox.showinfo('提示', '这个壁纸包里没有动画，导出不了三态对比视频')
             return
-        dev = _sel_one_dev('动画视频')
+        if state.get('_exporting_video'):
+            return
+        dev = _sel_one_dev('三态对比视频')
         if dev is None:
             return
-        st_name = state_var.get() if state_var.get() in ('Locked', 'Unlock', 'Sleep') else 'Locked'
         base = os.path.splitext(state['src_name'])[0]
         if path is None:
             try:
@@ -3595,29 +3779,68 @@ def run_gui_direct():
                 ext, ftypes = '.mp4', [('MP4 视频', '*.mp4'), ('GIF 动图', '*.gif')]
             except Exception:
                 ext, ftypes = '.gif', [('GIF 动图', '*.gif')]
-            default_name = '动画_%s_%s_%s%s' % (base[:24], _safe_fname(dev[0]), st_name, ext)
+            default_name = '三态动画_%s_%s%s' % (base[:24], _safe_fname(dev[0]), ext)
             path = filedialog.asksaveasfilename(
-                title='导出动画视频（单机型 · 当前状态帧 %s · 一轮动画）' % st_name,
+                title='导出三态对比动画视频（单机型 × Locked / Unlock / Sleep 同步动画）',
                 defaultextension=ext, initialfile=default_name, filetypes=ftypes)
             if not path:
                 return
 
-        def _prog(i, n):
-            try:
-                stat_lbl.config(text='正在导出动画帧 %d/%d…' % (i, n))
-                stat_lbl.update_idletasks()
-            except Exception:
-                pass
+        state['_exporting_video'] = True
+        _set_export_btns(False)
+        stat_lbl.config(text='正在渲染三态动画…')
+        q = queue.Queue()
+        job = dict(anchor=anchor_var.get(), ui=bool(ui_var.get()),
+                   title='%s · %s 三态对比动画' % (base, dev[0]))
 
-        try:
-            out, n, fpsy, dury, note = export_device_animation(
-                pkg, dev, st_name, path, anchor_var.get(), bool(ui_var.get()), progress=_prog)
+        def _worker():
+            try:
+                res = export_device_animation(
+                    pkg, dev, path, job['anchor'], job['ui'],
+                    progress=lambda i, n: q.put(('prog', i, n)),
+                    title=job['title'])
+            except Exception as e:
+                q.put(('err', e))
+            else:
+                q.put(('ok', res))
+
+        def _finish(ok, payload):
+            state['_exporting_video'] = False
+            _set_export_btns(True)
+            if not ok:
+                stat_lbl.config(text='导出失败')
+                messagebox.showerror('导出失败', str(payload))
+                return
+            out, n, fpsy, dury, note = payload
             stat_lbl.config(text='已导出：%s（%s）' % (os.path.basename(out), note))
             if os.path.normcase(os.path.abspath(out)) != os.path.normcase(os.path.abspath(path)):
                 messagebox.showinfo('已改存为 GIF 动图',
                                     '当前环境没有可用的 MP4 编码器，已改为导出 GIF 动图：\n' + out)
-        except Exception as e:
-            messagebox.showerror('导出失败', str(e))
+
+        def _poll():
+            last = None
+            try:
+                while True:
+                    item = q.get_nowait()
+                    if item[0] == 'prog':
+                        last = item
+                    elif item[0] == 'ok':
+                        _finish(True, item[1])
+                        return
+                    else:
+                        _finish(False, item[1])
+                        return
+            except queue.Empty:
+                pass
+            if last is not None:
+                _i, _n = last[1], last[2]
+                stat_lbl.config(text='正在渲染三态动画 %d/%d（%d%%）…' % (
+                    _i, _n, int(round(_i * 100.0 / max(1, _n)))))
+            if state.get('_exporting_video'):
+                root.after(80, _poll)
+
+        threading.Thread(target=_worker, daemon=True).start()
+        root.after(60, _poll)
 
     def _handle_dropped(p):
         try:
@@ -4395,6 +4618,9 @@ def run_gui_direct():
     _shot = os.environ.get('WALLSIM_TEST_SHOT')
     if _shot:
         def _snap_and_quit():
+            if state.get('_exporting_video'):
+                root.after(400, _snap_and_quit)
+                return
             try:
                 try:
                     root.lift()

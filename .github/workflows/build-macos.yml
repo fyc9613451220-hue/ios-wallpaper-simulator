@@ -59,7 +59,7 @@ jobs:
           set -euo pipefail
           PY="${{ steps.py.outputs.exe }}"
           "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller
+          "$PY" -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller av
 
       - name: Build .app with PyInstaller
         run: |
@@ -68,7 +68,7 @@ jobs:
           "$PY" -m PyInstaller --noconfirm --clean --windowed \
             --name "壁纸机型模拟器" \
             --osx-bundle-identifier com.doubao.wallsim \
-            --collect-all tkinterdnd2 --collect-all pyglet \
+            --collect-all tkinterdnd2 --collect-all pyglet --collect-all av \
             --exclude-module numpy --exclude-module PIL._avif --exclude-module PIL.AvifImagePlugin \
             --hidden-import Crypto.Cipher.AES --hidden-import Crypto.Util.Counter \
             --hidden-import Crypto.Protocol.KDF --hidden-import Crypto.Hash.HMAC --hidden-import Crypto.Hash.SHA1 \
