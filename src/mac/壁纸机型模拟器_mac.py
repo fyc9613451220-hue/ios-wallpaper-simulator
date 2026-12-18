@@ -2272,18 +2272,10 @@ def run_gui_tk():
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
-        if state_var.get() == TRIPLE_STATE and state.get('states'):
+        if pkg_ is not None and pkg_.get('anim_count', 0) > 0:
             try:
-                _stop_play()
-            except Exception:
-                state['playing'] = False
-            try:
-                play_btn.config(state='disabled', text='▶ 播放动画（三态为静态帧）')
-            except Exception:
-                pass
-        elif pkg_ is not None and pkg_.get('anim_count', 0) > 0:
-            try:
-                play_btn.config(state='normal', text='▶ 播放动画')
+                play_btn.config(state='normal',
+                                text='⏸ 暂停动画' if state.get('playing') else '▶ 播放动画')
             except Exception:
                 pass
         elif pkg_ is not None:
@@ -2568,6 +2560,7 @@ def run_gui_tk():
 
     photo_refs = []
     cells = []
+    triple_rends = {}
     ui_cache = {}
     mask_cache = {}
 
@@ -2900,7 +2893,7 @@ def run_gui_tk():
         src = get_src()
         if src is None:
             return
-        kind = 'pkg' if (state.get('parsed') is not None and state.get('states') and not st_override) else 'img'
+        kind = 'pkg' if (state.get('parsed') is not None and state.get('states')) else 'img'
         try:
             bw = max(1, int(float(bw_var.get())))
             bh = max(1, int(float(bh_var.get())))
@@ -3117,13 +3110,16 @@ def run_gui_tk():
         state.pop('_zoom_state_dirty', None)
         for w in inner.winfo_children():
             w.destroy()
+        _closed_r = set()
         for c in cells:
             r = c.get('rend')
-            if r is not None and hasattr(r, 'close'):
+            if r is not None and id(r) not in _closed_r and hasattr(r, 'close'):
+                _closed_r.add(id(r))
                 try:
                     r.close()
                 except Exception:
                     pass
+        triple_rends.clear()
         photo_refs.clear()
         cells.clear()
         src = get_src()
@@ -3145,7 +3141,7 @@ def run_gui_tk():
             tk.Label(inner, text='没有勾选机型', bg=BG, fg=SUB, font=(_UI_FONT, _us(11))).pack(pady=60)
             return
 
-        # 「三态」：直接用载入壁纸包时已缓存的三帧（Locked / Unlock / Sleep）做缩略展示，不重新渲染
+        # 「三态」：初始/暂停用载入壁纸包时已缓存的三帧做缩略展示；点播放后由 _tick_play 三列同时间轴动态渲染
         if state_var.get() == TRIPLE_STATE and state.get('states'):
             TH = 300
             PADX, PADY, GAPX = 14, 20, 8
@@ -3286,10 +3282,8 @@ def run_gui_tk():
             _stop_play()
             return
         name = state_var.get()
-        if name == TRIPLE_STATE:
-            _stop_play()
-            return
-        if name not in ('Locked', 'Unlock', 'Sleep'):
+        is_triple = (name == TRIPLE_STATE)
+        if not is_triple and name not in ('Locked', 'Unlock', 'Sleep'):
             name = 'Locked'
         per = pkg['period'] or 1.0
         t = (time.monotonic() - state['t0']) % per
@@ -3305,7 +3299,7 @@ def run_gui_tk():
             bw, bh = 402, 874
         anchor = anchor_var.get()
         with_ui = bool(ui_var.get())
-        rkey = (name, bw, bh, anchor, with_ui, state.get('orient', 'portrait'))
+        orient = state.get('orient', 'portrait')
         if not state.get('gpu_checked'):
             info = gpu_info()
             state['gpu_checked'] = True
@@ -3319,11 +3313,13 @@ def run_gui_tk():
             # 放大预览中：只更新放大主人图，网格卡片被遮住不用重绘
             if z.get('kind') == 'pkg':
                 try:
-                    zrkey = (bw, bh, anchor, with_ui, state.get('orient', 'portrait'))
+                    zname = z.get('state_name') if is_triple else name
+                    if zname not in ('Locked', 'Unlock', 'Sleep'):
+                        zname = 'Locked'
+                    zrkey = (bw, bh, anchor, with_ui, orient)
                     if z.get('rkey') != zrkey or z.get('rend') is None:
                         _zoom_make_pkg_rend(z, pkg, zrkey, bw, bh, anchor, with_ui)
-                    z['master'] = z['rend'].render(name, t)
-                    z['state_name'] = name
+                    z['master'] = z['rend'].render(zname, t)
                     z['t'] = t
                     _zoom_redraw()
                     st = z.setdefault('_stats', [0, 0.0, 0.0])
@@ -3336,27 +3332,37 @@ def run_gui_tk():
             if state.get('playing'):
                 state['after_id'] = root.after(max(1, int(target_ms - cost * 1000)), _tick_play)
             return
+        if not is_triple:
+            rkey = (name, bw, bh, anchor, with_ui, orient)
         for c in list(cells):
             try:
+                cname = c.get('tstate') if is_triple else name
+                if cname not in ('Locked', 'Unlock', 'Sleep'):
+                    cname = 'Locked'
+                rkey = (cname, bw, bh, anchor, with_ui, orient)
                 if c.get('rkey') != rkey or c.get('rend') is None:
+                    gkey = (c.get('di'), c['TH'], bw, bh, anchor, with_ui, orient)
                     old = c.get('rend')
-                    if old is not None and hasattr(old, 'close'):
-                        try:
-                            old.close()
-                        except Exception:
-                            pass
-                    rend = None
-                    if state.get('gpu_available'):
-                        try:
-                            rend = GpuThumbRenderer(pkg, c['dev'], bw, bh, anchor, with_ui, c['TH'])
-                        except Exception:
-                            state['gpu_available'] = False
-                            gpu_lbl.config(text='⚠ 显卡初始化失败，已回退 CPU 渲染')
+                    rend = triple_rends.get(gkey) if is_triple else None
                     if rend is None:
-                        rend = ThumbRenderer(pkg, c['dev'], bw, bh, anchor, with_ui, c['TH'])
+                        if old is not None and not is_triple and hasattr(old, 'close'):
+                            try:
+                                old.close()
+                            except Exception:
+                                pass
+                        if state.get('gpu_available'):
+                            try:
+                                rend = GpuThumbRenderer(pkg, c['dev'], bw, bh, anchor, with_ui, c['TH'])
+                            except Exception:
+                                state['gpu_available'] = False
+                                gpu_lbl.config(text='⚠ 显卡初始化失败，已回退 CPU 渲染')
+                        if rend is None:
+                            rend = ThumbRenderer(pkg, c['dev'], bw, bh, anchor, with_ui, c['TH'])
+                        if is_triple:
+                            triple_rends[gkey] = rend
                     c['rend'] = rend
                     c['rkey'] = rkey
-                disp = c['rend'].render(name, t)
+                disp = c['rend'].render(cname, t)
                 if c.get('ph') is not None and c['ph'].width() == disp.width and c['ph'].height() == disp.height:
                     c['ph'].paste(disp)
                 else:
@@ -3367,14 +3373,14 @@ def run_gui_tk():
                 pass
         cost = time.monotonic() - frame_start
         target_ms = 16 if state.get('gpu_available') else 33
+        if is_triple:
+            target_ms = max(target_ms, 33)
         if state.get('playing'):
             state['after_id'] = root.after(max(1, int(target_ms - cost * 1000)), _tick_play)
 
     def toggle_play():
         pkg = state.get('parsed')
         if pkg is None or pkg['anim_count'] <= 0:
-            return
-        if state_var.get() == TRIPLE_STATE:
             return
         if state.get('playing'):
             _stop_play()
@@ -3465,7 +3471,8 @@ def run_gui_tk():
         if state.get('states'):
             name = state_var.get()
             if name == TRIPLE_STATE:
-                state['playing'] = False
+                if state.get('playing'):
+                    state['t0'] = time.monotonic()
                 _update_play_btn_state()
                 refresh()
             elif name in state['states']:

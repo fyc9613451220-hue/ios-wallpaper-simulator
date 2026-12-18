@@ -2093,18 +2093,10 @@ def run_gui_tk():
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
-        if state_var.get() == TRIPLE_STATE and state.get('states'):
+        if pkg_ is not None and pkg_.get('anim_count', 0) > 0:
             try:
-                _stop_play()
-            except Exception:
-                state['playing'] = False
-            try:
-                play_btn.config(state='disabled', text='▶ 播放动画（三态为静态帧）')
-            except Exception:
-                pass
-        elif pkg_ is not None and pkg_.get('anim_count', 0) > 0:
-            try:
-                play_btn.config(state='normal', text='▶ 播放动画')
+                play_btn.config(state='normal',
+                                text='⏸ 暂停动画' if state.get('playing') else '▶ 播放动画')
             except Exception:
                 pass
         elif pkg_ is not None:
@@ -3057,18 +3049,10 @@ def run_gui_direct():
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
-        if state_var.get() == TRIPLE_STATE and state.get('states'):
+        if pkg_ is not None and pkg_.get('anim_count', 0) > 0:
             try:
-                _stop_play()
-            except Exception:
-                state['playing'] = False
-            try:
-                play_btn.config(state='disabled', text='▶ 播放动画（三态为静态帧）')
-            except Exception:
-                pass
-        elif pkg_ is not None and pkg_.get('anim_count', 0) > 0:
-            try:
-                play_btn.config(state='normal', text='▶ 播放动画')
+                play_btn.config(state='normal',
+                                text='⏸ 暂停动画' if state.get('playing') else '▶ 播放动画')
             except Exception:
                 pass
         elif pkg_ is not None:
@@ -3388,6 +3372,59 @@ def run_gui_direct():
         y_cur = _flush(row_items, row_w, y_cur)
         state['content_h'] = y_cur + 10.0
 
+    def layout_triple_groups():
+        """三态模式：每个机型是一组（机型名 + 参数一行，下面并排 Locked/Unlock/Sleep 三列），
+        多组按宽度流式排布、整行居中，和 Mac 版三态布局一致。"""
+        groups = state.get('triple_groups') or []
+        if not groups:
+            state['content_h'] = 0.0
+            return
+        pad_x = 16.0
+        gap_gx = 30.0
+        gap_gy = 14.0
+        gap_col = 8.0
+        usable = max(1.0, gl_w - pad_x * 2.0)
+
+        def _measure(g):
+            cs = g['cells']
+            cols_w = sum(c['tw'] for c in cs) + gap_col * (len(cs) - 1)
+            g['cols_w'] = cols_w
+            g['w'] = float(max(cols_w, g['title'][1], g['spec'][1]))
+            g['head_h'] = float(g['title'][2] + 1 + g['spec'][2] + 6)
+            g['label_h'] = float(max(c['title'][2] for c in cs) + 4)
+            g['h'] = g['head_h'] + g['label_h'] + max(c['TH'] for c in cs) + 10.0
+
+        def _place(row, width, y0):
+            x0 = max(pad_x, (gl_w - width) / 2.0)
+            gx = x0
+            for g in row:
+                g['x'] = gx
+                g['cx'] = gx + g['w'] / 2.0
+                g['y'] = y0
+                colx = gx + (g['w'] - g['cols_w']) / 2.0
+                for c in g['cells']:
+                    c['cx'] = colx + c['tw'] / 2.0
+                    c['label_y'] = y0 + g['head_h']
+                    c['card_y'] = y0 + g['head_h'] + g['label_h']
+                    colx += c['tw'] + gap_col
+                gx += g['w'] + gap_gx
+            return y0 + max(g['h'] for g in row) + gap_gy
+
+        row = []
+        row_w = 0.0
+        y_cur = 0.0
+        for g in groups:
+            _measure(g)
+            if row and row_w + gap_gx + g['w'] > usable:
+                y_cur = _place(row, row_w, y_cur)
+                row = []
+                row_w = 0.0
+            row_w += (gap_gx if row else 0.0) + g['w']
+            row.append(g)
+        if row:
+            y_cur = _place(row, row_w, y_cur)
+        state['content_h'] = y_cur + 16.0
+
     # ---------------- 放大预览（点击机型卡片进入，滚轮缩放 / 拖动平移） ----------------
     ZOOM_MAX = 3.0
     ZOOM_TOP = 56.0
@@ -3532,6 +3569,13 @@ def run_gui_direct():
     def cell_at(mx, my):
         sy = my + state['scroll']
         for c in cells:
+            if c.get('triple'):
+                half = max(c['tw'], c['title'][1]) / 2.0 + 10.0
+                cy0 = c.get('card_y', c['y'])
+                if (c['cx'] - half <= mx <= c['cx'] + half and
+                        cy0 - 18.0 <= sy <= cy0 + c['TH'] + 8.0):
+                    return c
+                continue
             half = max(c['tw'], c['title'][1], c['spec'][1]) / 2.0 + 10.0
             if (c['cx'] - half <= mx <= c['cx'] + half and
                     c['y'] <= sy <= c['y'] + 54.0 + c['TH'] + 6.0):
@@ -3560,15 +3604,9 @@ def run_gui_direct():
         zth = zoom_render_th(dev, bw, bh)
         pkg = state.get('parsed')
         tstate = cell.get('tstate')
-        z = dict(idx=cell['idx'], dev=dev, kind='pkg' if (pkg is not None and not tstate) else 'img',
+        z = dict(idx=cell['idx'], dev=dev, kind='pkg' if pkg is not None else 'img',
                  scale=1.0, ox=0.0, oy=0.0, rend=None, tex=None, tw=cell['tw'], TH=cell['TH'], tstate=tstate)
-        if tstate:
-            # 三态卡片放大：直接取缓存的三态帧裁剪放大，不重新渲染
-            src_st = state['states'][tstate]
-            im = fast_thumb(src_st, bw, bh, dev, anchor_var.get(), bool(ui_var.get()), zth)
-            tex = _gl_make_tex(gl_ctx, im)
-            z.update(tex=tex, tw=im.width, TH=im.height)
-        elif pkg is not None:
+        if pkg is not None:
             rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor_var.get(),
                                    bool(ui_var.get()), zth, prefer_orig=True, mipmap=True)
             z.update(rend=rend, tw=rend.tw, TH=rend.TH)
@@ -3700,6 +3738,7 @@ def run_gui_direct():
     def refresh(reset_scroll=False):
         nonlocal cells
         state['triple_view'] = False
+        state['triple_groups'] = []
         close_zoom()
         src = state['src']
         if src is None:
@@ -3737,32 +3776,42 @@ def run_gui_direct():
         triple_mode = (state_var.get() == TRIPLE_STATE and pkg is not None and bool(state.get('states')))
         state['triple_view'] = bool(triple_mode)
         if triple_mode:
-            # 「三态」：直接用载入时缓存的三帧（Locked / Unlock / Sleep）做缩略图，不再创建渲染器/重新渲染
+            # 「三态」：每个机型一组（机型名+参数一行，三列 Locked/Unlock/Sleep），
+            # 用 GPU 直绘渲染器逐状态渲染，可和导出视频一样三列同时间轴同步播放动画。
             single_dev = (len(sel) == 1)
+            avail = max(420.0, gl_w - 36.0)
+            groups = []
             for idx, dev in sel:
-                name = dev[0]
-                spec_rec = make_label(name, 9, False, GREEN_RGBA)
-                _W, _H = dev[1], dev[2]
-                # 三列并排宽度不能超出预览区；只看一个机型时尽量放大（上限 560）
-                th_w = (gl_w - 18.0 - 52.0 - 60.0) * _H / (3.0 * _W)
+                name, _W, _H = dev[0], dev[1], dev[2]
+                th_w = (avail - 28.0 - 16.0 - 6.0) * _H / (3.0 * _W)
                 th_cap = 560 if single_dev else GRID_TH
                 TH_use = int(max(140, min(th_cap, th_w)))
+                sc_ = max(_W / float(bw), _H / float(bh))
+                spec_txt = '%d×%dpt @%dx   缩放 %.1f%%' % (_W, _H, dev[3], sc_ * 100)
+                crop_v_ = (1 - _H / (bh * sc_)) * 100
+                crop_h_ = (1 - _W / (bw * sc_)) * 100
+                if crop_v_ > 0.05:
+                    spec_txt += '  上下裁 %.1f%%' % crop_v_
+                if crop_h_ > 0.05:
+                    spec_txt += '  左右裁 %.1f%%' % crop_h_
+                g_title = make_label(name, 12, True, FG_RGBA)
+                g_spec = make_label(spec_txt, 9, False, GREEN_RGBA)
+                key = (id(pkg), idx, bw, bh, anchor, with_ui, TH_use, orient)
+                rend = gpu_cache.get(key)
+                if rend is None or getattr(rend, '_closed', False):
+                    rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
+                    gpu_cache[key] = rend
+                gcells = []
                 for ci, st in enumerate(STATE_ORDER):
-                    src_st = state['states'][st]
-                    key = (id(src_st), idx, bw, bh, anchor, with_ui, TH_use, orient, st)
-                    rec = img_tex_cache.get(key)
-                    if rec is None:
-                        im = fast_thumb(src_st, bw, bh, dev, anchor, with_ui, TH_use)
-                        tex = _gl_make_tex(gl_ctx, im)
-                        rec = (tex, im.width, im.height)
-                        img_tex_cache[key] = rec
-                    tex, tw, th = rec
-                    title_rec = make_label('%s · %s' % (st, STATE_CN[st]), 12, True, FG_RGBA)
-                    new_cells.append(dict(kind='img', idx=idx, dev=dev, tex=tex, tw=tw, TH=th,
-                                          title=title_rec, spec=spec_rec, tstate=st,
-                                          row_start=(ci == 0)))
+                    title_rec = make_label('%s · %s' % (st, STATE_CN[st]), 10, True, FG_RGBA)
+                    c = dict(kind='pkg', idx=idx, dev=dev, rend=rend, tw=rend.tw, TH=rend.TH,
+                             title=title_rec, spec=None, tstate=st, triple=True)
+                    new_cells.append(c)
+                    gcells.append(c)
+                groups.append(dict(title=g_title, spec=g_spec, cells=gcells))
             cells = new_cells
-            layout_cells()
+            state['triple_groups'] = groups
+            layout_triple_groups()
             maxs = max(0.0, state['content_h'] - gl_h)
             if reset_scroll:
                 state['scroll'] = 0.0
@@ -3826,10 +3875,9 @@ def run_gui_direct():
         pkg = state.get('parsed')
         if pkg is None or pkg['anim_count'] <= 0:
             return
-        if state_var.get() == TRIPLE_STATE:
-            return
         if state['playing']:
             _stop_play()
+            state['dirty'] = True
         else:
             state['playing'] = True
             state['t0'] = time.monotonic()
@@ -3929,7 +3977,9 @@ def run_gui_direct():
         if state.get('states'):
             name = state_var.get()
             if name == TRIPLE_STATE:
-                state['playing'] = False
+                state['t_frozen'] = 0.0
+                if state.get('playing'):
+                    state['t0'] = time.monotonic()
                 _update_play_btn_state()
                 refresh(reset_scroll=False)
             elif name in state['states']:
@@ -4202,7 +4252,8 @@ def run_gui_direct():
         dy = cfy + z['oy'] - dh / 2.0
         if z['kind'] == 'pkg':
             rend = z['rend']
-            rend._render_fbo(cur_state, t)
+            z_st = z.get('tstate') if z.get('tstate') in ('Locked', 'Unlock', 'Sleep') else cur_state
+            rend._render_fbo(z_st, t)
             GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
             GL.glViewport(0, 0, gl_w, gl_h)
             GL.glUseProgram(gl_ctx['prog'])
@@ -4254,8 +4305,28 @@ def run_gui_direct():
                 frame_times.append(time.monotonic())
             return
         if cells:
-            row_top = 10.0 - state['scroll']
+            for g in (state.get('triple_groups') or []):
+                gy = g['y'] - state['scroll']
+                if gy + g['h'] + 16.0 < 0 or gy > gl_h:
+                    continue
+                gt, gw_, gh_ = g['title']
+                gs, gsw_, gsh_ = g['spec']
+                gl_draw_tex(gl_ctx, gt, round(g['cx'] - gw_ / 2.0), round(gy + 4), gw_, gh_)
+                gl_draw_tex(gl_ctx, gs, round(g['cx'] - gsw_ / 2.0),
+                            round(gy + 4 + gh_ + 1), gsw_, gsh_)
             for c in cells:
+                if c.get('triple'):
+                    cy = c.get('card_y', c.get('y', 0.0)) - state['scroll']
+                    if cy + c['TH'] + 20.0 < 0 or cy > gl_h:
+                        continue
+                    ly = c.get('label_y', cy - 18.0) - state['scroll']
+                    cx = c['cx']
+                    ttex, tw_l, th_l = c['title']
+                    gl_draw_tex(gl_ctx, ttex, round(cx - tw_l / 2.0), round(ly), tw_l, th_l)
+                    px = round(cx - c['tw'] / 2.0)
+                    py = round(cy)
+                    c['rend'].draw_window(px, py, c['tstate'], t, gl_w, gl_h)
+                    continue
                 ry = c['y'] - state['scroll']
                 if ry + c['TH'] + 90.0 < 0 or ry > gl_h:
                     continue
@@ -4267,7 +4338,7 @@ def run_gui_direct():
                 px = round(cx - c['tw'] / 2.0)
                 py = round(ry + 54)
                 if c['kind'] == 'pkg':
-                    c['rend'].draw_window(px, py, cur_state, t, gl_w, gl_h)
+                    c['rend'].draw_window(px, py, c.get('tstate') or cur_state, t, gl_w, gl_h)
                 else:
                     gl_draw_tex(gl_ctx, c['tex'], px, py, c['tw'], c['TH'])
         else:
@@ -4312,7 +4383,10 @@ def run_gui_direct():
             gl_w, gl_h = nw, nh
             user32.MoveWindow(gl_hwnd, 0, 0, gl_w, gl_h, True)
             if cells:
-                layout_cells()
+                if state.get('triple_view'):
+                    layout_triple_groups()
+                else:
+                    layout_cells()
             maxs = max(0.0, state['content_h'] - gl_h)
             state['scroll'] = max(0.0, min(state['scroll'], maxs))
             state['scroll_target'] = max(0.0, min(state['scroll_target'], maxs))
@@ -4543,13 +4617,14 @@ def run_gui_direct():
     for _ti, _tab in enumerate(_tab_seq):
         root.after(650 + _ti * 350, lambda _t=_tab: show_tab(_t))
     _chk_name = os.environ.get('WALLSIM_TEST_CHECK_NAME')
-    if _chk_name:
+    if _chk_name or os.environ.get('WALLSIM_TEST_CHECK_NAMES'):
         def _test_check_name():
+            _names = [x.strip() for x in (os.environ.get('WALLSIM_TEST_CHECK_NAMES') or _chk_name).split('|') if x.strip()]
             for _i, _d in enumerate(DEVICES):
-                if _d[0] == _chk_name:
+                if any(_nm and _nm in _d[0] for _nm in _names):
                     dev_vars[_i].set(True)
             refresh(reset_scroll=False)
-        root.after(820, _test_check_name)
+        root.after(int(os.environ.get('WALLSIM_TEST_CHECK_AT', '820')), _test_check_name)
     _exp_states = os.environ.get('WALLSIM_TEST_EXPORT_STATES')
     if _exp_states:
         root.after(1500, lambda: export_states(_exp_states))
