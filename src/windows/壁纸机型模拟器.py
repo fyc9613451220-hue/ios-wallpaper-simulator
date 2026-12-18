@@ -437,6 +437,7 @@ SHEET_BG = (18, 20, 26)
 STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏'}
 STATE_ORDER = ('Locked', 'Unlock', 'Sleep')
 TRIPLE_STATE = '三态'   # 状态帧「三态」选项：同时查看 Locked / Unlock / Sleep（直接复用已缓存的帧）
+STATE_CACHE_SCALE = 3.0   # 载入时把三态缓存帧按 3× 分辨率渲染，三态缩略/放大预览都不糊
 
 
 def _safe_fname(s):
@@ -1046,9 +1047,15 @@ def layer_geom(L, states, state, t):
     return w, h, x, y, op, rot
 
 
-def render_tendies_frame(pkg, state='Locked', t=0.0):
-    """渲染某一状态在时刻 t（秒）的全尺寸帧；t=0 即动画首帧。返回 RGB 图。"""
-    W, H = pkg['W'], pkg['H']
+def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0):
+    """渲染某一状态在时刻 t（秒）的全尺寸帧；t=0 即动画首帧。返回 RGB 图。
+    scale>1 时按更高分辨率渲染（用于三态预览缓存，放大看也不糊）。"""
+    W0, H0 = pkg['W'], pkg['H']
+    sc = float(scale) if scale and scale > 0 else 1.0
+    W = max(1, int(round(W0 * sc)))
+    H = max(1, int(round(H0 * sc)))
+    sx = W / float(W0)
+    sy = H / float(H0)
     z, orig_cache, res_cache = pkg['z'], pkg['orig'], pkg['resized']
     cv = Image.new('RGBA', (W, H), pkg['back_rgb'] + (255,))
     for layers, states in pkg['groups']:
@@ -1056,6 +1063,11 @@ def render_tendies_frame(pkg, state='Locked', t=0.0):
             w, h, x, y, op, rot = layer_geom(L, states, state, t)
             if op <= 0.001:
                 continue
+            if sc != 1.0:
+                w *= sx
+                h *= sy
+                x *= sx
+                y *= sy
             px_f = x - w / 2.0
             py_f = (H - y) - h / 2.0
             margin = max(w, h) if abs(rot) > 1e-4 else 0.0
@@ -2356,7 +2368,8 @@ def run_gui_tk():
             y0 = (bh - ch) / 2.0
         y0 = max(0.0, min(bh - ch, y0))
         tw = round(W * TH / H)
-        disp = frame.resize((tw, TH), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
+        _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
+        disp = frame.resize((tw, TH), _rs, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
         ui_t = _get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
@@ -2408,10 +2421,14 @@ def run_gui_tk():
                 avail = 0
             if avail < 420:
                 avail = 960
+            single_dev = (len(sel) == 1)
             rowf = None
             row_w = 0
             for pos, (di, dev) in enumerate(sel):
                 W, H = dev[1], dev[2]
+                th_w = (avail - PADX * 2 - GAPX * 2 - 6) * H / (3.0 * W)
+                th_cap = 560 if single_dev else 300
+                TH = int(max(140, min(th_cap, th_w)))
                 tw = round(W * TH / H)
                 sc_ = max(W / bw, H / bh)
                 spec_txt = '%d×%dpt @%dx   缩放 %.1f%%' % (W, H, dev[3], sc_ * 100)
@@ -2462,7 +2479,11 @@ def run_gui_tk():
         for pos, (di, dev) in enumerate(sel):
             screen, l1, l2 = simulate_device(src, bw, bh, dev, anchor_var.get(), ui_var.get())
             W, H = dev[1], dev[2]
-            tw = round(W * TH / H)
+            tw_b = round(W * TH / H)
+            TH_use = TH
+            if tw_b + PADX * 2 > avail:
+                TH_use = int(max(140, (avail - PADX * 2 - 4) * H / float(W)))
+            tw = round(W * TH_use / H)
             spec_txt = l1 + '   ' + l2
             item_w = int(max(tw, len(dev[0]) * 11.5, len(spec_txt) * 6.8)) + PADX * 2
             if rowf is None or (row_w > 0 and row_w + item_w > avail):
@@ -2470,7 +2491,7 @@ def run_gui_tk():
                 rowf.pack(anchor='n', pady=PADY)
                 row_w = 0
             row_w += item_w
-            disp = screen.resize((tw, TH), Image.LANCZOS)
+            disp = screen.resize((tw, TH_use), Image.LANCZOS)
             ph = ImageTk.PhotoImage(disp)
             photo_refs.append(ph)
             cell = tk.Frame(rowf, bg=BG)
@@ -2479,7 +2500,7 @@ def run_gui_tk():
             tk.Label(cell, text=spec_txt, bg=BG, fg='#7fc79a', font=('Microsoft YaHei UI', 8)).pack(pady=(1, 5))
             lbl = tk.Label(cell, image=ph, bg=BG, bd=0)
             lbl.pack()
-            cells.append(dict(dev=dev, lbl=lbl, TH=TH, ph=ph))
+            cells.append(dict(dev=dev, lbl=lbl, TH=TH_use, ph=ph))
         inner.update_idletasks()
         on_conf()
 
@@ -2626,7 +2647,7 @@ def run_gui_tk():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0) for s in ('Locked', 'Unlock', 'Sleep')}
+        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
         pw, ph = pkg['W'], pkg['H']
         state['parsed'] = pkg
         state['states'] = states
@@ -3331,31 +3352,32 @@ def run_gui_direct():
     frame_costs = []
 
     def layout_cells():
-        """按每张卡片的真实宽度流式排布并逐行居中，横屏宽卡不会再和相邻列重叠。"""
+        """按每张卡片的真实宽度流式排布并逐行居中，横屏宽卡不会再和相邻列重叠。
+        行高按该行卡片实际高度计算（单机型三态放大时卡片更高）。"""
         if not cells:
             state['content_h'] = 0.0
             return
         pad_x = 9.0
         gap_x = 26.0
         usable = max(1.0, gl_w - pad_x * 2.0)
-        row = 0
+        y_cur = 0.0
         row_items = []
         row_w = 0.0
-        def _flush(items, r, width):
+        def _flush(items, width, y):
             start_x = max(pad_x, (gl_w - width) / 2.0)
             cx = start_x
             for c in items:
                 c['cx'] = cx + c['item_w'] / 2.0
                 c['x'] = cx
-                c['y'] = 10.0 + r * ROW_H
+                c['y'] = y + 10.0
                 cx += c['item_w'] + gap_x
+            return y + max(c['TH'] for c in items) + 80.0
         for c in cells:
             tw_l = c['title'][1]
             sw_l = c['spec'][1]
             c['item_w'] = float(max(c['tw'], tw_l, sw_l)) + 18.0
             if row_items and (c.get('row_start') or row_w + gap_x + c['item_w'] > usable):
-                _flush(row_items, row, row_w)
-                row += 1
+                y_cur = _flush(row_items, row_w, y_cur)
                 row_items = []
                 row_w = 0.0
             if not row_items:
@@ -3363,8 +3385,8 @@ def run_gui_direct():
             else:
                 row_w += gap_x + c['item_w']
             row_items.append(c)
-        _flush(row_items, row, row_w)
-        state['content_h'] = (row + 1) * ROW_H + 10.0
+        y_cur = _flush(row_items, row_w, y_cur)
+        state['content_h'] = y_cur + 10.0
 
     # ---------------- 放大预览（点击机型卡片进入，滚轮缩放 / 拖动平移） ----------------
     ZOOM_MAX = 3.0
@@ -3667,7 +3689,8 @@ def run_gui_direct():
         else:
             y0 = max(0.0, min(bh - ch, (bh - ch) / 2.0))
         tw = round(W * TH / H)
-        disp = frame.resize((tw, TH), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
+        _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
+        disp = frame.resize((tw, TH), _rs, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
         ui_t = get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
@@ -3715,15 +3738,21 @@ def run_gui_direct():
         state['triple_view'] = bool(triple_mode)
         if triple_mode:
             # 「三态」：直接用载入时缓存的三帧（Locked / Unlock / Sleep）做缩略图，不再创建渲染器/重新渲染
+            single_dev = (len(sel) == 1)
             for idx, dev in sel:
                 name = dev[0]
                 spec_rec = make_label(name, 9, False, GREEN_RGBA)
+                _W, _H = dev[1], dev[2]
+                # 三列并排宽度不能超出预览区；只看一个机型时尽量放大（上限 560）
+                th_w = (gl_w - 18.0 - 52.0 - 60.0) * _H / (3.0 * _W)
+                th_cap = 560 if single_dev else GRID_TH
+                TH_use = int(max(140, min(th_cap, th_w)))
                 for ci, st in enumerate(STATE_ORDER):
                     src_st = state['states'][st]
-                    key = (id(src_st), idx, bw, bh, anchor, with_ui, GRID_TH, orient, st)
+                    key = (id(src_st), idx, bw, bh, anchor, with_ui, TH_use, orient, st)
                     rec = img_tex_cache.get(key)
                     if rec is None:
-                        im = fast_thumb(src_st, bw, bh, dev, anchor, with_ui, GRID_TH)
+                        im = fast_thumb(src_st, bw, bh, dev, anchor, with_ui, TH_use)
                         tex = _gl_make_tex(gl_ctx, im)
                         rec = (tex, im.width, im.height)
                         img_tex_cache[key] = rec
@@ -3863,7 +3892,7 @@ def run_gui_direct():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0) for s in ('Locked', 'Unlock', 'Sleep')}
+        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
         pw, ph = pkg['W'], pkg['H']
         clear_img_cache()
         clear_gpu_cache()
@@ -4228,7 +4257,7 @@ def run_gui_direct():
             row_top = 10.0 - state['scroll']
             for c in cells:
                 ry = c['y'] - state['scroll']
-                if ry + ROW_H < 0 or ry > gl_h:
+                if ry + c['TH'] + 90.0 < 0 or ry > gl_h:
                     continue
                 cx = c['cx']
                 ttex, tw_l, th_l = c['title']

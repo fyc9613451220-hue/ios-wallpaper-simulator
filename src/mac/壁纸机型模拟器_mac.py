@@ -45,6 +45,13 @@ APP_TITLE = '壁纸机型模拟器'
 
 _IS_MAC = (sys.platform == 'darwin')
 
+# macOS Tk 的界面字号看起来偏小：统一按 1.25 倍换算（Windows 运行 mac 源码测试时保持原样）
+_UI_SCALE = 1.25 if _IS_MAC else 1.0
+
+
+def _us(n):
+    return max(8, int(round(n * _UI_SCALE)))
+
 
 def _first_font(*cands):
     for p in cands:
@@ -521,6 +528,7 @@ SHEET_BG = (18, 20, 26)
 STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏'}
 STATE_ORDER = ('Locked', 'Unlock', 'Sleep')
 TRIPLE_STATE = '三态'   # 状态帧「三态」选项：同时查看 Locked / Unlock / Sleep（直接复用已缓存的帧）
+STATE_CACHE_SCALE = 3.0   # 载入时把三态缓存帧按 3× 分辨率渲染，三态缩略/放大预览都不糊
 
 
 def _safe_fname(s):
@@ -1134,9 +1142,15 @@ def layer_geom(L, states, state, t):
     return w, h, x, y, op, rot
 
 
-def render_tendies_frame(pkg, state='Locked', t=0.0):
-    """渲染某一状态在时刻 t（秒）的全尺寸帧；t=0 即动画首帧。返回 RGB 图。"""
-    W, H = pkg['W'], pkg['H']
+def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0):
+    """渲染某一状态在时刻 t（秒）的全尺寸帧；t=0 即动画首帧。返回 RGB 图。
+    scale>1 时按更高分辨率渲染（用于三态预览缓存，放大看也不糊）。"""
+    W0, H0 = pkg['W'], pkg['H']
+    sc = float(scale) if scale and scale > 0 else 1.0
+    W = max(1, int(round(W0 * sc)))
+    H = max(1, int(round(H0 * sc)))
+    sx = W / float(W0)
+    sy = H / float(H0)
     z, orig_cache, res_cache = pkg['z'], pkg['orig'], pkg['resized']
     cv = Image.new('RGBA', (W, H), pkg['back_rgb'] + (255,))
     for layers, states in pkg['groups']:
@@ -1144,6 +1158,11 @@ def render_tendies_frame(pkg, state='Locked', t=0.0):
             w, h, x, y, op, rot = layer_geom(L, states, state, t)
             if op <= 0.001:
                 continue
+            if sc != 1.0:
+                w *= sx
+                h *= sy
+                x *= sx
+                y *= sy
             px_f = x - w / 2.0
             py_f = (H - y) - h / 2.0
             margin = max(w, h) if abs(rot) > 1e-4 else 0.0
@@ -1939,9 +1958,9 @@ class RoundButton:
         self._radius = radius
         self._hover = False
         self._pressed = False
-        self._font_normal = tkfont.Font(family=_UI_FONT, size=10, weight='normal')
-        self._font_bold = tkfont.Font(family=_UI_FONT, size=10, weight='bold')
-        self._font_small = tkfont.Font(family=_UI_FONT, size=9, weight='normal')
+        self._font_normal = tkfont.Font(family=_UI_FONT, size=_us(10), weight='normal')
+        self._font_bold = tkfont.Font(family=_UI_FONT, size=_us(10), weight='bold')
+        self._font_small = tkfont.Font(family=_UI_FONT, size=_us(9), weight='normal')
         self._canvas.bind('<Configure>', lambda e: self._draw())
         self._canvas.bind('<Enter>', self._on_enter)
         self._canvas.bind('<Leave>', self._on_leave)
@@ -2106,31 +2125,31 @@ def run_gui_tk():
     style.theme_use('clam')
     style.configure('TFrame', background=BG)
     style.configure('Panel.TFrame', background=PANEL)
-    style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
-    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, 9))
-    style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, 14, 'bold'))
-    style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
+    style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
+    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(9)))
+    style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(14), 'bold'))
+    style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TCheckbutton', background=[('active', PANEL)], foreground=[('active', FG)])
     style.configure('TButton', background=CARD, foreground=FG, borderwidth=0,
-                    font=(_UI_FONT, 10), padding=(10, 6))
+                    font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('TButton', background=[('active', '#2d3345'), ('disabled', '#1a1d26')],
               foreground=[('disabled', '#5c6475')])
-    style.configure('Accent.TButton', background=ACC, foreground='#ffffff', font=(_UI_FONT, 10, 'bold'))
+    style.configure('Accent.TButton', background=ACC, foreground='#ffffff', font=(_UI_FONT, _us(10), 'bold'))
     style.map('Accent.TButton', background=[('active', '#3d78e8')])
-    style.configure('TRadiobutton', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
+    style.configure('TRadiobutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TRadiobutton', background=[('active', PANEL)], foreground=[('active', FG)])
     style.configure('TCombobox', fieldbackground=CARD, background=CARD, foreground=FG)
     style.configure('TEntry', fieldbackground=CARD, foreground=FG, insertcolor=FG)
-    style.configure('Group.TLabel', background=PANEL, foreground=ACC, font=(_UI_FONT, 10, 'bold'))
+    style.configure('Group.TLabel', background=PANEL, foreground=ACC, font=(_UI_FONT, _us(10), 'bold'))
     style.configure('List.TFrame', background=LISTBG)
-    style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, 9), padding=(0, 0))
+    style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, _us(9)), padding=(0, 0))
     style.map('Dev.TCheckbutton', background=[('active', LISTBG)], foreground=[('active', FG)])
-    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, 8))
+    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(8)))
     style.configure('Tab.TButton', background=CARD, foreground=SUB, borderwidth=0,
-                    font=(_UI_FONT, 10), padding=(10, 6))
+                    font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('Tab.TButton', background=[('active', '#2d3345')])
     style.configure('TabSel.TButton', background=ACC, foreground='#ffffff', borderwidth=0,
-                    font=(_UI_FONT, 10, 'bold'), padding=(10, 6))
+                    font=(_UI_FONT, _us(10), 'bold'), padding=(10, 6))
     style.map('TabSel.TButton', background=[('active', '#3d78e8')])
 
     state = dict(src=None, src_name='（未载入）', states=None, cur_state='Locked',
@@ -2200,20 +2219,20 @@ def run_gui_tk():
     bh_var = tk.StringVar(value='874')
 
     # ---- 左侧控制面板
-    left = ttk.Frame(root, style='Panel.TFrame', width=330, padding=(16, 14))
+    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 14))
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
     ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
-              style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(2, 6))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(2, 6))
 
     RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=3)
     RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
-    src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=290)
+    src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     src_lbl.pack(anchor='w', pady=(6, 2))
     ttk.Label(left, text='💡 拖入打开 · 点击机型卡片可放大预览（滚轮缩放）',
-              style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(0, 4))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(0, 4))
 
     # 状态选择（.tendies 时可用）：三个分段按钮，播放动画时也能直接切换三态
     st_frame = ttk.Frame(left, style='Panel.TFrame')
@@ -2277,17 +2296,17 @@ def run_gui_tk():
                 play_btn.config(state='disabled', text='▶ 播放动画')
             except Exception:
                 pass
-    gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
+    gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     gpu_lbl.pack(anchor='w', pady=(0, 4))
 
     size_frame = ttk.Frame(left, style='Panel.TFrame')
     size_frame.pack(fill='x', pady=(4, 3))
     ttk.Label(size_frame, text='原画尺寸(pt)：').pack(side='left')
     tk.Entry(size_frame, textvariable=bw_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
-             relief='flat', font=('Segoe UI', 10)).pack(side='left', padx=2)
+             relief='flat', font=(_UI_FONT, _us(10))).pack(side='left', padx=2)
     ttk.Label(size_frame, text='×').pack(side='left')
     tk.Entry(size_frame, textvariable=bh_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
-             relief='flat', font=('Segoe UI', 10)).pack(side='left', padx=2)
+             relief='flat', font=(_UI_FONT, _us(10))).pack(side='left', padx=2)
     ttk.Label(size_frame, text='= 402 874', style='Sub.TLabel').pack(side='left', padx=4)
 
     # 锚点
@@ -2473,7 +2492,7 @@ def run_gui_tk():
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
+    stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     stat_lbl.pack(anchor='w', pady=(4, 0))
 
     # ---- 右侧预览
@@ -2544,7 +2563,7 @@ def run_gui_tk():
 
     # 占位
     placeholder = tk.Label(inner, text='把 .tendies / .tendiex 或预览图拖进窗口，或在左侧点击打开',
-                           bg=BG, fg=SUB, font=(_UI_FONT, 12))
+                           bg=BG, fg=SUB, font=(_UI_FONT, _us(12)))
     placeholder.pack(pady=80)
 
     photo_refs = []
@@ -2589,7 +2608,8 @@ def run_gui_tk():
         by0 = max(0.0, y0)
         bx1 = min(float(frame.width), x0 + cw)
         by1 = min(float(frame.height), y0 + ch)
-        disp = frame.resize((tw, TH), Image.BILINEAR, box=(bx0, by0, bx1, by1)).convert('RGBA')
+        _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
+        disp = frame.resize((tw, TH), _rs, box=(bx0, by0, bx1, by1)).convert('RGBA')
         ui_t = _get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
@@ -2603,14 +2623,14 @@ def run_gui_tk():
     zoom_top = tk.Frame(zoom_overlay, bg=ZBAR_BG, height=52)
     zoom_top.pack(side='top', fill='x')
     zoom_top.pack_propagate(False)
-    zoom_title = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg=FG, font=(_UI_FONT, 12, 'bold'))
+    zoom_title = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg=FG, font=(_UI_FONT, _us(12), 'bold'))
     zoom_title.pack(side='left', padx=(16, 10))
-    zoom_spec = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg='#7fc79a', font=(_UI_FONT, 9))
+    zoom_spec = tk.Label(zoom_top, text='', bg=ZBAR_BG, fg='#7fc79a', font=(_UI_FONT, _us(9)))
     zoom_spec.pack(side='left')
     zoom_close_btn = RoundButton(zoom_top, text='× 退出放大 (Esc)', command=lambda: close_zoom(),
                                  height=30, radius=11, bg=ZBAR_BG)
     zoom_close_btn.pack(side='right', padx=10, pady=11)
-    zoom_hint = tk.Label(zoom_overlay, text='', bg=ZBAR_BG, fg=SUB, font=(_UI_FONT, 9))
+    zoom_hint = tk.Label(zoom_overlay, text='', bg=ZBAR_BG, fg=SUB, font=(_UI_FONT, _us(9)))
     zoom_hint.pack(side='bottom', fill='x', ipady=5)
     zoom_canvas = tk.Canvas(zoom_overlay, bg=BG, highlightthickness=0, bd=0)
     zoom_canvas.pack(side='top', fill='both', expand=True)
@@ -2841,10 +2861,24 @@ def run_gui_tk():
         state['zoom'] = None
         _zoom_cancel_timers(z)
         try:
+            # 先清空放大画布内容再收起遮罩：macOS Tk 9 下 place_forget 后下层画布偶发不重绘，
+            # 之前用 cv.pack_forget()/pack() 强制重排会导致白屏一闪；
+            # 这里改为直接让下层画布重绘并轻微滚动触发重绘，不再拆掉整块布局。
+            try:
+                zoom_canvas.delete('all')
+            except Exception:
+                pass
             zoom_overlay.place_forget()
-            # macOS Tk 9 下 place_forget 后下层画布偶发不重绘（屏上残留放大图），重新 pack 一次强制重绘
-            cv.pack_forget()
-            cv.pack(side='left', fill='both', expand=True)
+            try:
+                _yv = cv.yview()
+                cv.update_idletasks()
+                if _yv and len(_yv) == 2 and _yv[1] > _yv[0]:
+                    cv.yview_moveto(min(1.0, _yv[0] + 1e-6))
+                    cv.yview_moveto(_yv[0])
+                cv.update_idletasks()
+                right.update_idletasks()
+            except Exception:
+                pass
         except Exception:
             if os.environ.get('WALLSIM_MAC_TEST_ZOOM_LOG'):
                 import traceback
@@ -3096,7 +3130,7 @@ def run_gui_tk():
         src = get_src()
         if src is None:
             tk.Label(inner, text='把 .tendies / .tendiex 或预览图拖进窗口，或在左侧点击打开',
-                     bg=BG, fg=SUB, font=(_UI_FONT, 12)).pack(pady=80)
+                     bg=BG, fg=SUB, font=(_UI_FONT, _us(12))).pack(pady=80)
             stat_lbl.config(text='')
             return
         try:
@@ -3109,7 +3143,7 @@ def run_gui_tk():
         sel = [(i, effective_device(DEVICES[i], orient)) for i, v in enumerate(dev_vars) if v.get()]
         stat_lbl.config(text='已选 %d 个机型；原画 %d×%d pt' % (len(sel), bw, bh))
         if not sel:
-            tk.Label(inner, text='没有勾选机型', bg=BG, fg=SUB, font=(_UI_FONT, 11)).pack(pady=60)
+            tk.Label(inner, text='没有勾选机型', bg=BG, fg=SUB, font=(_UI_FONT, _us(11))).pack(pady=60)
             return
 
         # 「三态」：直接用载入壁纸包时已缓存的三帧（Locked / Unlock / Sleep）做缩略展示，不重新渲染
@@ -3122,10 +3156,16 @@ def run_gui_tk():
                 avail = 0
             if avail < 420:
                 avail = 960
+            single_dev = (len(sel) == 1)
+            fsc_ = 1.22 if _IS_MAC else 1.0
             rowf = None
             row_w = 0
             for pos, (di, dev) in enumerate(sel):
                 W, H = dev[1], dev[2]
+                # 三列并排宽度不能超出预览区；只看一个机型时尽量放大（上限 560）
+                th_w = (avail - PADX * 2 - GAPX * 2 - 6) * H / (3.0 * W)
+                th_cap = 560 if single_dev else 300
+                TH = int(max(140, min(th_cap, th_w)))
                 tw = round(W * TH / H)
                 sc_ = max(W / bw, H / bh)
                 spec_txt = '%d×%dpt @%dx   缩放 %.1f%%' % (W, H, dev[3], sc_ * 100)
@@ -3135,7 +3175,7 @@ def run_gui_tk():
                     spec_txt += '  上下裁 %.1f%%' % crop_v_
                 if crop_h_ > 0.05:
                     spec_txt += '  左右裁 %.1f%%' % crop_h_
-                item_w = int(max(tw * 3 + GAPX * 2, len(dev[0]) * 11.5, len(spec_txt) * 6.8)) + PADX * 2
+                item_w = int(max(tw * 3 + GAPX * 2, len(dev[0]) * 11.5 * fsc_, len(spec_txt) * 6.8 * fsc_)) + PADX * 2
                 if rowf is None or (row_w > 0 and row_w + item_w > avail):
                     rowf = tk.Frame(inner, bg=BG)
                     rowf.pack(anchor='n', pady=PADY)
@@ -3143,15 +3183,18 @@ def run_gui_tk():
                 row_w += item_w
                 grp = tk.Frame(rowf, bg=BG)
                 grp.pack(side='left', padx=PADX)
-                tk.Label(grp, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, 10, 'bold')).pack()
-                tk.Label(grp, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, 8)).pack(pady=(1, 5))
+                _gw = max(120, int(min(avail - PADX * 2, max(tw * 3 + GAPX * 2, 180))))
+                tk.Label(grp, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, _us(10), 'bold'),
+                         wraplength=_gw, justify='center').pack()
+                tk.Label(grp, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, _us(8)),
+                         wraplength=_gw, justify='center').pack(pady=(1, 5))
                 cols_f = tk.Frame(grp, bg=BG)
                 cols_f.pack()
                 for ci, st in enumerate(STATE_ORDER):
                     col = tk.Frame(cols_f, bg=BG)
                     col.pack(side='left', padx=(0 if ci == 0 else GAPX, 0))
                     st_lbl = tk.Label(col, text='%s · %s' % (st, STATE_CN[st]), bg=BG, fg=SUB,
-                                      font=(_UI_FONT, 9, 'bold'))
+                                      font=(_UI_FONT, _us(9), 'bold'))
                     st_lbl.pack(pady=(0, 3))
                     disp = _fast_thumb(state['states'][st], bw, bh, dev, anchor_var.get(), ui_var.get(), TH)
                     ph = ImageTk.PhotoImage(disp)
@@ -3181,31 +3224,40 @@ def run_gui_tk():
             avail = 0
         if avail < 420:
             avail = 960
+        fsc_ = 1.22 if _IS_MAC else 1.0
         rowf = None
         row_w = 0
         for pos, (di, dev) in enumerate(sel):
             screen, l1, l2 = simulate_device(src, bw, bh, dev, anchor_var.get(), ui_var.get())
             W, H = dev[1], dev[2]
-            tw = round(W * TH / H)
+            tw_b = round(W * TH / H)
+            TH_use = TH
+            if tw_b + PADX * 2 > avail:
+                # iPad / Duo 横屏等宽卡：按预览区宽度缩小，避免超出窗口
+                TH_use = int(max(140, (avail - PADX * 2 - 4) * H / float(W)))
+            tw = round(W * TH_use / H)
             spec_txt = l1 + '   ' + l2
-            item_w = int(max(tw, len(dev[0]) * 11.5, len(spec_txt) * 6.8)) + PADX * 2
+            item_w = int(max(tw, len(dev[0]) * 11.5 * fsc_, len(spec_txt) * 6.8 * fsc_)) + PADX * 2
             if rowf is None or (row_w > 0 and row_w + item_w > avail):
                 rowf = tk.Frame(inner, bg=BG)
                 rowf.pack(anchor='n', pady=PADY)
                 row_w = 0
             row_w += item_w
-            disp = screen.resize((tw, TH), Image.LANCZOS)
+            disp = screen.resize((tw, TH_use), Image.LANCZOS)
             ph = ImageTk.PhotoImage(disp)
             photo_refs.append(ph)
             cell = tk.Frame(rowf, bg=BG)
             cell.pack(side='left', padx=PADX)
-            title_lbl = tk.Label(cell, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, 10, 'bold'))
+            _cw = max(120, int(min(avail - PADX * 2, max(tw, 180))))
+            title_lbl = tk.Label(cell, text=dev[0], bg=BG, fg=FG, font=(_UI_FONT, _us(10), 'bold'),
+                                 wraplength=_cw, justify='center')
             title_lbl.pack()
-            spec_lbl = tk.Label(cell, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, 8))
+            spec_lbl = tk.Label(cell, text=spec_txt, bg=BG, fg='#7fc79a', font=(_UI_FONT, _us(8)),
+                                wraplength=_cw, justify='center')
             spec_lbl.pack(pady=(1, 5))
             lbl = tk.Label(cell, image=ph, bg=BG, bd=0)
             lbl.pack()
-            cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH, ph=ph))
+            cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH_use, ph=ph))
             for w in (cell, title_lbl, spec_lbl, lbl):
                 try:
                     w.configure(cursor='hand2')
@@ -3381,7 +3433,7 @@ def run_gui_tk():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0) for s in ('Locked', 'Unlock', 'Sleep')}
+        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
         pw, ph = pkg['W'], pkg['H']
         state['parsed'] = pkg
         state['states'] = states
@@ -4037,30 +4089,30 @@ def run_gui_direct():
     style.theme_use('clam')
     style.configure('TFrame', background=BG)
     style.configure('Panel.TFrame', background=PANEL)
-    style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
-    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, 9))
-    style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, 14, 'bold'))
-    style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
+    style.configure('TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
+    style.configure('Sub.TLabel', background=PANEL, foreground=SUB, font=(_UI_FONT, _us(9)))
+    style.configure('Title.TLabel', background=PANEL, foreground=FG, font=(_UI_FONT, _us(14), 'bold'))
+    style.configure('TCheckbutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TCheckbutton', background=[('active', PANEL)], foreground=[('active', FG)])
     style.configure('TButton', background=CARD, foreground=FG, borderwidth=0,
-                    font=(_UI_FONT, 10), padding=(10, 6))
+                    font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('TButton', background=[('active', '#2d3345'), ('disabled', '#1a1d26')],
               foreground=[('disabled', '#5c6475')])
-    style.configure('Accent.TButton', background=ACC, foreground='#ffffff', font=(_UI_FONT, 10, 'bold'))
+    style.configure('Accent.TButton', background=ACC, foreground='#ffffff', font=(_UI_FONT, _us(10), 'bold'))
     style.map('Accent.TButton', background=[('active', '#3d78e8')])
-    style.configure('TRadiobutton', background=PANEL, foreground=FG, font=(_UI_FONT, 10))
+    style.configure('TRadiobutton', background=PANEL, foreground=FG, font=(_UI_FONT, _us(10)))
     style.map('TRadiobutton', background=[('active', PANEL)], foreground=[('active', FG)])
     style.configure('TCombobox', fieldbackground=CARD, background=CARD, foreground=FG)
     style.configure('TEntry', fieldbackground=CARD, foreground=FG, insertcolor=FG)
     style.configure('List.TFrame', background=LISTBG)
-    style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, 9), padding=(0, 0))
+    style.configure('Dev.TCheckbutton', background=LISTBG, foreground=FG, font=(_UI_FONT, _us(9)), padding=(0, 0))
     style.map('Dev.TCheckbutton', background=[('active', LISTBG)], foreground=[('active', FG)])
-    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, 8))
+    style.configure('DevTag.TLabel', background=LISTBG, foreground=SUB, font=(_UI_FONT, _us(8)))
     style.configure('Tab.TButton', background=CARD, foreground=SUB, borderwidth=0,
-                    font=(_UI_FONT, 10), padding=(10, 6))
+                    font=(_UI_FONT, _us(10)), padding=(10, 6))
     style.map('Tab.TButton', background=[('active', '#2d3345')])
     style.configure('TabSel.TButton', background=ACC, foreground='#ffffff', borderwidth=0,
-                    font=(_UI_FONT, 10, 'bold'), padding=(10, 6))
+                    font=(_UI_FONT, _us(10), 'bold'), padding=(10, 6))
     style.map('TabSel.TButton', background=[('active', '#3d78e8')])
 
     state = dict(src=None, src_name='（未载入）', states=None, cur_state='Locked',
@@ -4079,19 +4131,19 @@ def run_gui_direct():
     bh_var = tk.StringVar(value='874')
 
     # ---- 左侧控制面板
-    left = ttk.Frame(root, style='Panel.TFrame', width=330, padding=(16, 14))
+    left = ttk.Frame(root, style='Panel.TFrame', width=(380 if _IS_MAC else 340), padding=(16, 14))
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
     ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
-              style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(2, 6))
+              style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300), justify='left').pack(anchor='w', pady=(2, 6))
 
     RoundButton(left, text='① 打开预览图片 (PNG/JPG/IOS 帧)…', command=lambda: pick_image(), height=34, radius=13).pack(fill='x', pady=3)
     RoundButton(left, text='① 打开 .tendies / .tendiex 包（渲染三态帧）…', command=lambda: pick_tendies(), height=34, radius=13).pack(fill='x', pady=3)
-    src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=290)
+    src_lbl = ttk.Label(left, text='图片：' + state['src_name'], style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     src_lbl.pack(anchor='w', pady=(6, 2))
-    ttk.Label(left, text='💡 拖入打开 · 点击机型卡片可放大预览（滚轮缩放）', style='Sub.TLabel', wraplength=290).pack(anchor='w', pady=(0, 4))
+    ttk.Label(left, text='💡 拖入打开 · 点击机型卡片可放大预览（滚轮缩放）', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300)).pack(anchor='w', pady=(0, 4))
 
     st_frame = ttk.Frame(left, style='Panel.TFrame')
     st_frame.pack(fill='x', pady=(2, 4))
@@ -4130,18 +4182,18 @@ def run_gui_direct():
                 play_btn.config(state='disabled', text='▶ 播放动画')
             except Exception:
                 pass
-    gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
+    gpu_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     gpu_lbl.pack(anchor='w', pady=(0, 4))
 
     size_frame = ttk.Frame(left, style='Panel.TFrame')
     size_frame.pack(fill='x', pady=(4, 3))
     ttk.Label(size_frame, text='原画尺寸(pt)：').pack(side='left')
     bw_entry = tk.Entry(size_frame, textvariable=bw_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
-                        relief='flat', font=('Segoe UI', 10))
+                        relief='flat', font=(_UI_FONT, _us(10)))
     bw_entry.pack(side='left', padx=2)
     ttk.Label(size_frame, text='×').pack(side='left')
     bh_entry = tk.Entry(size_frame, textvariable=bh_var, width=5, bg=CARD, fg=FG, insertbackground=FG,
-                        relief='flat', font=('Segoe UI', 10))
+                        relief='flat', font=(_UI_FONT, _us(10)))
     bh_entry.pack(side='left', padx=2)
     ttk.Label(size_frame, text='（回车应用）', style='Sub.TLabel').pack(side='left', padx=2)
     for _e in (bw_entry, bh_entry):
@@ -4323,7 +4375,7 @@ def run_gui_direct():
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
+    stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     stat_lbl.pack(anchor='w', pady=(4, 0))
 
     # ---- 右侧：Tk Frame 作为 OpenGL 子窗口的容器
@@ -4496,7 +4548,8 @@ def run_gui_direct():
         else:
             y0 = max(0.0, min(bh - ch, (bh - ch) / 2.0))
         tw = round(W * TH / H)
-        disp = frame.resize((tw, TH), Image.BILINEAR, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
+        _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
+        disp = frame.resize((tw, TH), _rs, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
         ui_t = get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
@@ -4689,7 +4742,7 @@ def run_gui_direct():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0) for s in ('Locked', 'Unlock', 'Sleep')}
+        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
         pw, ph = pkg['W'], pkg['H']
         clear_img_cache()
         clear_gpu_cache()
