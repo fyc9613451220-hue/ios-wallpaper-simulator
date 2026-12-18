@@ -2599,10 +2599,13 @@ def run_gui_tk():
             y0 = (bh - ch) / 2.0
         y0 = max(0.0, min(bh - ch, y0))
         tw = round(W * TH / H)
-        bx0 = max(0.0, x0)
-        by0 = max(0.0, y0)
-        bx1 = min(float(frame.width), x0 + cw)
-        by1 = min(float(frame.height), y0 + ch)
+        # 三态缓存帧按 3× 分辨率渲染，裁切框要按 frame 实际像素与原画坐标的比例换算
+        rx = frame.width / float(bw)
+        ry = frame.height / float(bh)
+        bx0 = max(0.0, x0) * rx
+        by0 = max(0.0, y0) * ry
+        bx1 = min(float(frame.width), (x0 + cw) * rx)
+        by1 = min(float(frame.height), (y0 + ch) * ry)
         _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
         disp = frame.resize((tw, TH), _rs, box=(bx0, by0, bx1, by1)).convert('RGBA')
         ui_t = _get_ui_thumb(dev, tw, TH, with_ui)
@@ -4567,8 +4570,14 @@ def run_gui_direct():
         else:
             y0 = max(0.0, min(bh - ch, (bh - ch) / 2.0))
         tw = round(W * TH / H)
+        rx = frame.width / float(bw)
+        ry = frame.height / float(bh)
+        bx0 = max(0.0, min(float(frame.width), x0 * rx))
+        by0 = max(0.0, min(float(frame.height), y0 * ry))
+        bx1 = max(bx0, min(float(frame.width), (x0 + cw) * rx))
+        by1 = max(by0, min(float(frame.height), (y0 + ch) * ry))
         _rs = Image.LANCZOS if frame.height > TH * 1.15 else Image.BILINEAR
-        disp = frame.resize((tw, TH), _rs, box=(x0, y0, x0 + cw, y0 + ch)).convert('RGBA')
+        disp = frame.resize((tw, TH), _rs, box=(bx0, by0, bx1, by1)).convert('RGBA')
         ui_t = get_ui_thumb(dev, tw, TH, with_ui)
         if ui_t is not None:
             disp = Image.alpha_composite(disp, ui_t)
