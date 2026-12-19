@@ -41,7 +41,7 @@ def _ensure_faes():
         _HAVE_FAES = False
     return _HAVE_FAES
 
-from PIL import Image, ImageDraw, ImageFont, ImageChops
+from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageFilter
 
 APP_TITLE = '壁纸机型模拟器'
 
@@ -1547,14 +1547,37 @@ def _paste_ui_cutout(layer, name, x, y, scale):
 
 
 def _paste_ui_clock(layer, cx, cy, size):
-    """锁屏大时钟：直接贴真机截图抠出的字形（用户要求“把我的时间扣下来放上去”），不再字体渲染。
-    size 为当前机型的大时钟字号，按参考图 74pt/102pt 的字形/字号比例等比缩放。"""
+    """锁屏大时钟：在真机截图抠出的字形基础上，补上接近 iOS 26 真机系统时钟的
+    字重和柔和暗影（亮色漫画背景上也看得清），再贴到图层。"""
     im = _ui_cutout('lock_time')
     h = max(8, int(round(size * (_UI_CLOCK_REF_H / _UI_CLOCK_REF_SIZE))))
     w = max(8, int(round(im.width * h / float(im.height))))
     if (w, h) != im.size:
         im = im.resize((w, h), Image.LANCZOS)
-    layer.alpha_composite(im, (int(round(cx - w / 2.0)), int(round(cy - h / 2.0))))
+    # 1) 轻微加粗：在 3x 超采样的透明度上做形态学外扩，再缩回原尺寸。
+    #    只把笔画外沿加宽不到 1px，字芯保持纯白，边缘抗锯齿不变糊
+    im = im.copy()
+    im_a = im.getchannel('A')
+    _a_big = im_a.resize((w * 3, h * 3), Image.LANCZOS)
+    _k = max(3, int(round((h * 0.0135 - 1.0) / 2.0)) * 2 + 1)
+    _a_big = _a_big.filter(ImageFilter.MaxFilter(_k))
+    im_a = _a_big.resize((w, h), Image.LANCZOS)
+    im.putalpha(im_a)
+    # 2) 两层柔和暗影：宽而淡的环境影 + 贴近笔画的窄影；近真机强度，不做粗黑描边
+    pad = max(4, int(round(h * 0.16)))
+    big = Image.new('L', (w + pad * 2, h + pad * 2), 0)
+    big.paste(im_a, (pad, pad))
+    x0 = int(round(cx - w / 2.0))
+    y0 = int(round(cy - h / 2.0))
+    for blur_r, op, dy_f in ((max(1.2, h * 0.045), 0.44, 0.036),
+                             (max(0.5, h * 0.014), 0.30, 0.012)):
+        lut = [int(v * op) for v in range(256)]
+        sa = big.filter(ImageFilter.GaussianBlur(blur_r)).point(lut)
+        sh = Image.new('RGBA', big.size, (0, 0, 0, 0))
+        sh.putalpha(sa)
+        dy = max(1, int(round(h * dy_f)))
+        layer.alpha_composite(sh, (x0 - pad, y0 - pad + dy))
+    layer.alpha_composite(im, (x0, y0))
 
 
 def _status_cutout_layer(W, H, cy, scale, side_r, which='lock'):
@@ -1919,10 +1942,20 @@ def _ui_parts(W, H, top):
     # ---- 小锁、日期与锁屏大时钟（仅锁屏层）
     if show_padlock:
         _draw_padlock(d, W // 2, lock_cy, lock_s)
+    # ---- 日期与大时钟单独成层（真机景深：时间在人物图层下面，会被主体遮挡）
+    time_layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     f_date = _ui_font('semibold', max(10, date_size))
-    f_clk = _ui_font('semibold', max(24, clk_size))
-    text_shadow(d, (W // 2, date_y), _today_cn(), f_date, 'mm', (255, 255, 255, 246), k)
-    _paste_ui_clock(lock, W // 2, clk_y, clk_size)
+    # 日期暗影：先画到透明层上再做高斯模糊，亮底上比 1px 偏移影清楚得多
+    dstr = _today_cn()
+    sh_date = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    sd = ImageDraw.Draw(sh_date)
+    sd.text((W // 2, date_y + round(2.2 * k)), dstr, font=f_date, anchor='mm', fill=(0, 0, 0, 130))
+    sd.text((W // 2, date_y + round(0.9 * k)), dstr, font=f_date, anchor='mm', fill=(0, 0, 0, 85))
+    sh_date = sh_date.filter(ImageFilter.GaussianBlur(max(0.8, 1.25 * k)))
+    time_layer.alpha_composite(sh_date)
+    ImageDraw.Draw(time_layer).text((W // 2, date_y), dstr, font=f_date, anchor='mm',
+                                     fill=(255, 255, 255, 255))
+    _paste_ui_clock(time_layer, W // 2, clk_y, clk_size)
 
     # ---- 底部手电筒 / 相机快捷按钮（仅锁屏层；iPad / Duo 不画）
     if show_buttons:
@@ -1944,8 +1977,13 @@ def _ui_parts(W, H, top):
         hbh = 5
         d.rounded_rectangle([W // 2 - hbw // 2, H - 13, W // 2 + hbw // 2, H - 13 + hbh],
                             radius=hbh // 2.0, fill=(255, 255, 255, 205))
-    lock_full = Image.alpha_composite(lock, status)
-    return {'hw': hw, 'lock': lock_full, 'lock_aod': lock, 'status': status, 'desk': desk}
+    lock_rest = lock                          # 只剩底部按钮 + 横条（不含日期/大时钟）
+    lock_aod = Image.alpha_composite(lock_rest, time_layer)
+    lock_full = Image.alpha_composite(lock_aod, status)
+    lock_front = Image.alpha_composite(lock_rest, status)
+    return {'hw': hw, 'lock': lock_full, 'lock_aod': lock_aod,
+            'time': time_layer, 'lock_rest': lock_rest, 'lock_front': lock_front,
+            'status': status, 'desk': desk}
 
 
 def _ui_layer(W, H, top, mode='lock'):
@@ -3206,6 +3244,64 @@ def _alpha_scaled(im, op):
     return out
 
 
+_DIM_LUT_CACHE = {}
+
+
+def _dim_lut(q):
+    lut = _DIM_LUT_CACHE.get(q)
+    if lut is None:
+        lut = [int(i * q / 255.0) for i in range(256)]
+        if len(_DIM_LUT_CACHE) > 64:
+            _DIM_LUT_CACHE.clear()
+        _DIM_LUT_CACHE[q] = lut
+    return lut
+
+
+def _dim_rgba(im, k):
+    """把 RGBA 图层的 RGB 乘上亮度系数 k（alpha 不变），用于全天候只压暗壁纸/人物、不压暗时钟。"""
+    if k >= 0.999:
+        return im
+    q = max(0, min(255, int(round(k * 255.0))))
+    lut = _dim_lut(q)
+    r, g, b, a = im.split()
+    return Image.merge('RGBA', (r.point(lut), g.point(lut), b.point(lut), a))
+
+
+def composite_time_ui(out, ui_parts_small, pkg, state, t):
+    """CPU 路径：在背景与人物图层之间叠加锁屏日期/大时钟（真机景深效果）。"""
+    if not ui_parts_small:
+        return out
+    lock_op, _desk_op, _dim = overlay_state_params(pkg, state, t)
+    im = ui_parts_small.get('time')
+    if lock_op > 0.001 and im is not None:
+        out.alpha_composite(_alpha_scaled(im, lock_op))
+    return out
+
+
+def composite_front_ui(out, ui_parts_small, pkg, state, t):
+    """CPU 路径：在人物图层之上叠加锁屏按钮/横条、状态栏、桌面栏、灵动岛与横条，再返回画面。"""
+    if not ui_parts_small:
+        return out
+    lock_op, desk_op, dim = overlay_state_params(pkg, state, t)
+    if desk_op > 0.001:
+        out.alpha_composite(_alpha_scaled(ui_parts_small['desk'], desk_op))
+    if lock_op > 0.001:
+        if 'lock_rest' in ui_parts_small and 'status' in ui_parts_small:
+            out.alpha_composite(_alpha_scaled(ui_parts_small['lock_rest'], lock_op))
+            _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+            if _sop > 0.001:
+                out.alpha_composite(_alpha_scaled(ui_parts_small['status'], _sop))
+        elif 'lock_aod' in ui_parts_small and 'status' in ui_parts_small:
+            out.alpha_composite(_alpha_scaled(ui_parts_small['lock_aod'], lock_op))
+            _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+            if _sop > 0.001:
+                out.alpha_composite(_alpha_scaled(ui_parts_small['status'], _sop))
+        else:
+            out.alpha_composite(_alpha_scaled(ui_parts_small['lock'], lock_op))
+    out.alpha_composite(ui_parts_small['hw'])
+    return out
+
+
 def composite_state_ui(out, ui_parts_small, pkg, state, t):
     """CPU 路径：在 RGBA 画面上叠加 Sleep 减暗与对应状态的 UI 分层，再返回画面（不含圆角 mask）。
     全天候(Sleep)只减暗壁纸，锁屏文字/时钟保持清晰；同时隐藏顶部状态栏那一行（运营商/信号/Wi-Fi/电池）。"""
@@ -3391,7 +3487,7 @@ class ThumbRenderer:
         self.pkg = pkg
         self.dev = dev
         self.TH = TH
-        self.prefer_orig = prefer_orig
+        self.prefer_orig = bool(prefer_orig)   # 放大预览：直接用原图，避免把 1x 缓存再放大糊掉
         self.fast = bool(fast)                 # 视频导出加速：动态图层用双线性重采样
         W, H, top = dev[1], dev[2], dev[4]
         self.tw = tw = round(W * TH / H)
@@ -3431,8 +3527,9 @@ class ThumbRenderer:
         if im is not None:
             self.small[key] = im
             return im
-        # 放大预览（prefer_orig=True）时跳过 1× 逻辑分辨率的缓存，直接从原画素材重采样，保证细节清晰
-        src = None if self.prefer_orig else pkg['resized'].get((asset, fw, fh))
+        src = None
+        if not self.prefer_orig:
+            src = pkg['resized'].get((asset, fw, fh))
         if src is None:
             best = None
             br = 1.35
@@ -3454,7 +3551,8 @@ class ThumbRenderer:
             src = pkg['orig'][asset]
             if src is None:
                 return None
-            # v8: 大图缩小先用 box 快速降采样（reduce），再用 LANCZOS 收尾，避免每帧对 6MP 原图做 LANCZOS
+            # v8: 大图缩小先用 box 快速降采样（reduce），再用 LANCZOS 收尾。
+            # 锐度与直接 LANCZOS 基本一致，但 6MP 素材每帧省下几十毫秒。
             _k = min(src.width // max(1, iw), src.height // max(1, ih))
             if _k >= 3:
                 _rc = pkg.setdefault('_reduce_cache', {})
@@ -3483,7 +3581,7 @@ class ThumbRenderer:
         gcache[gkey] = im
         return im
 
-    def _draw_layer(self, dst, L, g):
+    def _draw_layer(self, dst, L, g, bright=1.0):
         w, h, x, y, op, rot = g
         if op <= 0.001:
             return
@@ -3501,11 +3599,13 @@ class ThumbRenderer:
             return
         if abs(rot) > 1e-4:
             im = im.rotate(-math.degrees(rot), expand=True,
-                           resample=Image.BILINEAR if getattr(self, 'fast', False) else Image.BICUBIC)
+                           resample=Image.BILINEAR if self.fast else Image.BICUBIC)
         if op < 0.999:
             im = im.copy()
             a = im.split()[3].point(lambda v: int(v * op))
             im.putalpha(a)
+        if bright < 0.999:
+            im = _dim_rgba(im, bright)
         pxi, pyi = int(round(px)), int(round(py))
         if pxi >= 0 and pyi >= 0 and pxi + im.width <= dst.width and pyi + im.height <= dst.height:
             dst.alpha_composite(im, (pxi, pyi))     # 整块都在画布内：不用裁，省掉一次 copy
@@ -3525,22 +3625,34 @@ class ThumbRenderer:
         seq = []
         cur = Image.new('RGBA', (tw, TH), self.pkg['back_rgb'] + (255,))
         cur_on = True
-        for layers, states in self.pkg['groups']:
+        boundary = False
+
+        def _flush():
+            nonlocal cur, cur_on
+            if cur_on and cur is not None:
+                seq.append(('static', cur))
+                cur = None
+                cur_on = False
+
+        for gi, (layers, states) in enumerate(self.pkg['groups']):
+            if gi == 1:
+                # 背景组画完：插入大时钟层，随后才画 Floating 人物组（真机景深遮挡）
+                _flush()
+                seq.append(('time', None))
+                boundary = True
             for idx, L in sorted(enumerate(layers), key=lambda tt: (tt[1]['z'], tt[0])):
                 g0 = layer_geom(L, states, state, 0.001)
                 if L['anims'] and not _geom_time_invariant(L, states, state):
-                    if cur_on:
-                        seq.append(('static', cur))
-                        cur = None
-                        cur_on = False
+                    _flush()
                     seq.append(('dyn', (L, states)))
                 else:
                     if not cur_on:
                         cur = Image.new('RGBA', (tw, TH), (0, 0, 0, 0))
                         cur_on = True
                     self._draw_layer(cur, L, g0)
-        if cur_on:
-            seq.append(('static', cur))
+        _flush()
+        if not boundary:
+            seq.append(('time', None))
         if seq and seq[0][0] == 'static':
             res = (seq[0][1], seq[1:])
         else:
@@ -3558,7 +3670,20 @@ class ThumbRenderer:
         seq = []
         cur = Image.new('RGBA', (tw, TH), self.pkg['back_rgb'] + (255,))
         cur_on = True
+        boundary = False
+
+        def _flush():
+            nonlocal cur, cur_on
+            if cur_on and cur is not None:
+                seq.append(('static', cur))
+                cur = None
+                cur_on = False
+
         for gi, (layers, states) in enumerate(self.pkg['groups']):
+            if gi == 1:
+                _flush()
+                seq.append(('time', None))
+                boundary = True
             for idx, L in sorted(enumerate(layers), key=lambda tt: (tt[1]['z'], tt[0])):
                 gA = layer_geom(L, states, sA, 0.001)
                 gB = layer_geom(L, states, sB, 0.001)
@@ -3568,18 +3693,16 @@ class ThumbRenderer:
                     _dyn = not (_geom_time_invariant(L, states, sA) and
                                 _geom_time_invariant(L, states, sB))
                 if _dyn:
-                    if cur_on:
-                        seq.append(('static', cur))
-                        cur = None
-                        cur_on = False
+                    _flush()
                     seq.append(('dyn', (L, states, gi)))
                 else:
                     if not cur_on:
                         cur = Image.new('RGBA', (tw, TH), (0, 0, 0, 0))
                         cur_on = True
                     self._draw_layer(cur, L, gA)
-        if cur_on:
-            seq.append(('static', cur))
+        _flush()
+        if not boundary:
+            seq.append(('time', None))
         if seq and seq[0][0] == 'static':
             res = (seq[0][1], seq[1:])
         else:
@@ -3593,14 +3716,19 @@ class ThumbRenderer:
             # 停在某个状态里：走状态渲染路径，复用静态底图缓存（原来这里每帧重画全部图层，又慢又糊）
             return self.render(sA, t)
         base, rest = self._prep_pair(sA, sB)
-        out = base.copy()
+        _lo, _do, dim = overlay_state_params(self.pkg, TRANS_STATE, t)
+        k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
+        out = _dim_rgba(base, k) if k < 0.999 else base.copy()
         for kind, obj in rest:
+            if kind == 'time':
+                composite_time_ui(out, self.ui_parts, self.pkg, TRANS_STATE, t)
+                continue
             if kind == 'static':
-                out.alpha_composite(obj)
+                out.alpha_composite(_dim_rgba(obj, k) if k < 0.999 else obj)
                 continue
             L, states, gi = obj
-            self._draw_layer(out, L, layer_geom_transition(self.pkg, gi, L, states, sA, sB, te, t))
-        composite_state_ui(out, self.ui_parts, self.pkg, TRANS_STATE, t)
+            self._draw_layer(out, L, layer_geom_transition(self.pkg, gi, L, states, sA, sB, te, t), bright=k)
+        composite_front_ui(out, self.ui_parts, self.pkg, TRANS_STATE, t)
         out.putalpha(self.mask)
         return out
 
@@ -3608,14 +3736,18 @@ class ThumbRenderer:
         if state == TRANS_STATE and self.pkg.get('has_transitions'):
             return self._render_transition(t)
         base, rest = self._prep(state)
-        out = base.copy()
+        _lo, _do, dim = overlay_state_params(self.pkg, state, t)
+        k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
+        out = _dim_rgba(base, k) if k < 0.999 else base.copy()
         for kind, obj in rest:
-            if kind == 'static':
-                out.alpha_composite(obj)
+            if kind == 'time':
+                composite_time_ui(out, self.ui_parts, self.pkg, state, t)
+            elif kind == 'static':
+                out.alpha_composite(_dim_rgba(obj, k) if k < 0.999 else obj)
             else:
                 L, states = obj
-                self._draw_layer(out, L, layer_geom(L, states, state, t))
-        composite_state_ui(out, self.ui_parts, self.pkg, state, t)
+                self._draw_layer(out, L, layer_geom(L, states, state, t), bright=k)
+        composite_front_ui(out, self.ui_parts, self.pkg, state, t)
         out.putalpha(self.mask)
         return out
 
@@ -3646,10 +3778,11 @@ _GL_FS = """#version 330 core
 in vec2 v_uv;
 uniform sampler2D u_tex;
 uniform float u_opacity;
+uniform float u_bright;
 out vec4 f_color;
 void main() {
     vec4 c = texture(u_tex, v_uv);
-    f_color = vec4(c.rgb, c.a * u_opacity);
+    f_color = vec4(c.rgb * u_bright, c.a * u_opacity);
 }
 """
 
@@ -3725,7 +3858,7 @@ def _make_gl_ctx(win):
     """在给定 pyglet 窗口的 OpenGL 上下文里编译旧版离屏渲染着色器。"""
     import pyglet.gl as GL
     renderer = win.context.get_info().get_renderer()
-    d = _build_gl_quad(GL, _GL_VS, _GL_FS)
+    d = _build_gl_quad(GL, _GL_VS, _GL_FS, ('u_bright',))
     return dict(window=win, GL=GL, renderer=renderer, **d)
 
 
@@ -3818,6 +3951,8 @@ class GpuThumbRenderer:
     def _prep_transition_gpu(self):
         items = []
         for gi, (layers, states) in enumerate(self.pkg['groups']):
+            if gi == 1:
+                items.append(('time', None))
             for idx, L in sorted(enumerate(layers), key=lambda tt: (tt[1]['z'], tt[0])):
                 _gs = [layer_geom(L, states, _sn, 0.0) for _sn in ('Locked', 'Unlock', 'Sleep')]
                 _vis = [g for g in _gs if g[4] > 0.001] or _gs
@@ -3849,6 +3984,9 @@ class GpuThumbRenderer:
         self._textures.append(t)
         items.append(('static', t))
         for kind, obj in rest:
+            if kind == 'time':
+                items.append(('time', None))
+                continue
             if kind == 'static':
                 t = _gl_make_tex(self.ctx, obj)
                 self._textures.append(t)
@@ -3870,13 +4008,14 @@ class GpuThumbRenderer:
         self._state_cache[state] = items
         return items
 
-    def _draw(self, tex, cx, cy, w, h, rot, op):
+    def _draw(self, tex, cx, cy, w, h, rot, op, bright=1.0):
         GL = self.ctx['GL']
         ctx = self.ctx
         GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
         GL.glUniform4f(ctx['u_rect'], float(cx), float(cy), float(w), float(h))
         GL.glUniform1f(ctx['u_rot'], float(rot))
         GL.glUniform1f(ctx['u_op'], float(op))
+        GL.glUniform1f(ctx['u_bright'], float(bright))
         GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
 
     def render(self, state, t):
@@ -3884,6 +4023,8 @@ class GpuThumbRenderer:
         trans_on = (state == TRANS_STATE and self.pkg.get('has_transitions'))
         if trans_on:
             sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
+        lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+        kdim = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
         ctx = self.ctx
         GL = ctx['GL']
         tw, TH = self.tw, self.TH
@@ -3901,8 +4042,12 @@ class GpuThumbRenderer:
         GL.glActiveTexture(GL.GL_TEXTURE0)
         GL.glBindVertexArray(ctx['vao'])
         for kind, obj in items:
+            if kind == 'time':
+                if lock_op > 0.001 and 'time' in self.ui_texs:
+                    self._draw(self.ui_texs['time'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                continue
             if kind == 'static':
-                self._draw(obj, tw / 2.0, TH / 2.0, tw, TH, 0.0, 1.0)
+                self._draw(obj, tw / 2.0, TH / 2.0, tw, TH, 0.0, 1.0, kdim)
             else:
                 if kind == 'trans':
                     gi2, L, states, tex = obj
@@ -3923,15 +4068,17 @@ class GpuThumbRenderer:
                 if (cx + ww / 2 + margin <= 0 or cx - ww / 2 - margin >= tw or
                         cy + hh / 2 + margin <= 0 or cy - hh / 2 - margin >= TH):
                     continue
-                self._draw(tex, cx, cy, ww, hh, rot, op)
-        lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
-        if dim > 0.001:
-            self._draw(self._black_tex, tw / 2.0, TH / 2.0, tw, TH, 0.0, SLEEP_DIM_STRENGTH * dim)
+                self._draw(tex, cx, cy, ww, hh, rot, op, kdim)
         if self.ui_texs:
             if desk_op > 0.001:
                 self._draw(self.ui_texs['desk'], tw / 2.0, TH / 2.0, tw, TH, 0.0, desk_op)
             if lock_op > 0.001:
-                if 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
+                if 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
+                    self._draw(self.ui_texs['lock_rest'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                    if _sop > 0.001:
+                        self._draw(self.ui_texs['status'], tw / 2.0, TH / 2.0, tw, TH, 0.0, _sop)
+                elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
                     self._draw(self.ui_texs['lock_aod'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
                     _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
                     if _sop > 0.001:
@@ -4057,10 +4204,10 @@ def gl_draw_tex(ctx, tex, x, y, w, h, opacity=1.0, rot=0.0, flip=0,
 class GpuDirectDevice:
     """单机型 GPU 直绘：整帧在显存 FBO 里合成，再把 FBO 贴图直接画到窗口，
     全程不回读 CPU、不经过 PIL/Tk 图片。"""
-    def __init__(self, ctx, pkg, dev, bw, bh, anchor, with_ui, TH):
+    def __init__(self, ctx, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False, mipmap=False):
         self.ctx = ctx
         self.pkg = pkg
-        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH)
+        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=prefer_orig)
         self.x0 = self.cpu.x0
         self.y0 = self.cpu.y0
         self.kx = self.cpu.kx
@@ -4068,22 +4215,27 @@ class GpuDirectDevice:
         self.base_h = self.cpu.base_h
         self.tw = self.cpu.tw
         self.TH = TH
+        self.mipmap = bool(mipmap)
         self._textures = []
         self._state_cache = {}
         self._closed = False
         self.mask_tex = _gl_make_tex(ctx, self.cpu.mask)
         self._textures.append(self.mask_tex)
         self._ui_tex = None
-        if self.cpu.ui_t is not None:
-            self._ui_tex = _gl_make_tex(ctx, self.cpu.ui_t)
-            self._textures.append(self._ui_tex)
+        self.ui_texs = {}
+        if self.cpu.ui_parts:
+            for _k, _im in self.cpu.ui_parts.items():
+                _t = _gl_make_tex(ctx, _im)
+                self._textures.append(_t)
+                self.ui_texs[_k] = _t
         GL = ctx['GL']
         fb = GL.GLuint()
         GL.glGenFramebuffers(1, ctypes.byref(fb))
         tex = GL.GLuint()
         GL.glGenTextures(1, ctypes.byref(tex))
         GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
-        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER,
+                           GL.GL_LINEAR_MIPMAP_LINEAR if self.mipmap else GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
@@ -4100,6 +4252,8 @@ class GpuDirectDevice:
     def _prep_transition_gpu(self):
         items = []
         for gi, (layers, states) in enumerate(self.pkg['groups']):
+            if gi == 1:
+                items.append(('time', None))
             for idx, L in sorted(enumerate(layers), key=lambda tt: (tt[1]['z'], tt[0])):
                 _gs = [layer_geom(L, states, _sn, 0.0) for _sn in ('Locked', 'Unlock', 'Sleep')]
                 _vis = [g for g in _gs if g[4] > 0.001] or _gs
@@ -4131,6 +4285,9 @@ class GpuDirectDevice:
         self._textures.append(t)
         items.append(('static', t))
         for kind, obj in rest:
+            if kind == 'time':
+                items.append(('time', None))
+                continue
             if kind == 'static':
                 t = _gl_make_tex(self.ctx, obj)
                 self._textures.append(t)
@@ -4157,6 +4314,9 @@ class GpuDirectDevice:
         trans_on = (state == TRANS_STATE and self.pkg.get('has_transitions'))
         if trans_on:
             sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
+        lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+        kdim = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
+        tint_dim = (kdim, kdim, kdim, 1.0)
         ctx = self.ctx
         GL = ctx['GL']
         tw, TH = self.tw, self.TH
@@ -4172,8 +4332,12 @@ class GpuDirectDevice:
         GL.glUniform2f(ctx['u_res'], float(tw), float(TH))
         GL.glBindVertexArray(ctx['vao'])
         for kind, obj in items:
+            if kind == 'time':
+                if lock_op > 0.001 and 'time' in self.ui_texs:
+                    gl_draw_tex(ctx, self.ui_texs['time'], 0, 0, tw, TH, opacity=lock_op)
+                continue
             if kind == 'static':
-                gl_draw_tex(ctx, obj, 0, 0, tw, TH)
+                gl_draw_tex(ctx, obj, 0, 0, tw, TH, tint=tint_dim)
             else:
                 if kind == 'trans':
                     gi2, L, states, tex = obj
@@ -4194,10 +4358,29 @@ class GpuDirectDevice:
                 if (cx + ww / 2 + margin <= 0 or cx - ww / 2 - margin >= tw or
                         cy + hh / 2 + margin <= 0 or cy - hh / 2 - margin >= TH):
                     continue
-                gl_draw_tex(ctx, tex, cx - ww / 2, cy - hh / 2, ww, hh, opacity=op, rot=rot, bicubic=1)  # v9: 动态图层双三次采样，缩放不发糊
-        if self._ui_tex is not None:
-            gl_draw_tex(ctx, self._ui_tex, 0, 0, tw, TH)
+                gl_draw_tex(ctx, tex, cx - ww / 2, cy - hh / 2, ww, hh, opacity=op, rot=rot,
+                            tint=tint_dim, bicubic=1)  # v9: 动态图层双三次采样，缩放不发糊
+        if self.ui_texs:
+            if desk_op > 0.001:
+                gl_draw_tex(ctx, self.ui_texs['desk'], 0, 0, tw, TH, opacity=desk_op)
+            if lock_op > 0.001:
+                if 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
+                    gl_draw_tex(ctx, self.ui_texs['lock_rest'], 0, 0, tw, TH, opacity=lock_op)
+                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                    if _sop > 0.001:
+                        gl_draw_tex(ctx, self.ui_texs['status'], 0, 0, tw, TH, opacity=_sop)
+                elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
+                    gl_draw_tex(ctx, self.ui_texs['lock_aod'], 0, 0, tw, TH, opacity=lock_op)
+                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                    if _sop > 0.001:
+                        gl_draw_tex(ctx, self.ui_texs['status'], 0, 0, tw, TH, opacity=_sop)
+                else:
+                    gl_draw_tex(ctx, self.ui_texs['lock'], 0, 0, tw, TH, opacity=lock_op)
+            gl_draw_tex(ctx, self.ui_texs['hw'], 0, 0, tw, TH)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        if self.mipmap:
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.fbo_tex)
+            GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
 
     def draw_window(self, x, y, state, t, vw, vh):
         """先把该机型合成到显存 FBO，再带着圆角蒙版直接贴到窗口（左上角 x,y）。"""
