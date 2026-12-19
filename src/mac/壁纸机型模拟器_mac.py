@@ -3598,8 +3598,10 @@ class ThumbRenderer:
         if im is None:
             return
         if abs(rot) > 1e-4:
-            im = im.rotate(-math.degrees(rot), expand=True,
-                           resample=Image.BILINEAR if self.fast else Image.BICUBIC)
+            # expand=True 后画布中心不变；粘贴点必须按旋转后尺寸重新算，否则旋转中心会偏移
+            im = im.rotate(-math.degrees(rot), expand=True, resample=Image.BICUBIC)
+            px += ww / 2.0 - im.width / 2.0
+            py += hh / 2.0 - im.height / 2.0
         if op < 0.999:
             im = im.copy()
             a = im.split()[3].point(lambda v: int(v * op))
@@ -5817,13 +5819,22 @@ def run_gui_tk():
                     st_lbl = tk.Label(col, text='%s · %s' % (st, STATE_CN[st]), bg=BG, fg=SUB,
                                       font=(_UI_FONT, _us(9), 'bold'))
                     st_lbl.pack(pady=(0, 3))
-                    disp = _fast_thumb(state['states'][st], bw, bh, dev, anchor_var.get(), ui_var.get(), TH,
-                                       state=st, pkg=state.get('parsed'))
+                    # 静止三态也必须按“背景→日期/大时钟→Floating 人物→前景”的景深顺序合成，
+                    # 不能再用无 UI 的缓存帧 + 在最上层盖 UI（那样时钟不会被人物遮住）。
+                    _gkey = (di, TH, bw, bh, anchor_var.get(), ui_var.get(), orient)
+                    rend = triple_rends.get(_gkey)
+                    if rend is None:
+                        rend = ThumbRenderer(state['parsed'], dev, bw, bh, anchor_var.get(),
+                                             ui_var.get(), TH)
+                        triple_rends[_gkey] = rend
+                    disp = rend.render(st, 0.0)
                     ph = ImageTk.PhotoImage(disp)
                     photo_refs.append(ph)
                     lbl = tk.Label(col, image=ph, bg=BG, bd=0)
                     lbl.pack()
-                    cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH, ph=ph, tstate=st))
+                    cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH, ph=ph,
+                                      tstate=st, rend=rend,
+                                      rkey=(st, bw, bh, anchor_var.get(), ui_var.get(), orient)))
                     st_spec = spec_txt + ' · ' + st
                     for w in (col, st_lbl, lbl):
                         try:
@@ -5923,9 +5934,11 @@ def run_gui_tk():
                     rowf.pack(anchor='n', pady=(4, PADY))
             TH_use = int(max(120, min(base_th, (cell_budget - CELL_PAD * 2) * H / float(W))))
             tw = round(W * TH_use / H)
+            _rend = None
             if pkg is not None and state.get('states'):
-                disp = _fast_thumb(state['states'][cur_st], bw, bh, dev, anchor_var.get(),
-                                   ui_var.get(), TH_use, state=cur_st, pkg=pkg)
+                # 静止预览同样走完整景深渲染（日期/大时钟在 Floating 人物图层之下）
+                _rend = ThumbRenderer(pkg, dev, bw, bh, anchor_var.get(), ui_var.get(), TH_use)
+                disp = _rend.render(cur_st, 0.0)
             else:
                 screen, _l1, _l2 = simulate_device(src, bw, bh, dev, anchor_var.get(), ui_var.get())
                 disp = screen.resize((tw, TH_use), Image.LANCZOS)
@@ -5949,7 +5962,11 @@ def run_gui_tk():
             l2_lbl.pack(pady=(0, 5))
             lbl = tk.Label(cell, image=ph, bg=BG, bd=0)
             lbl.pack()
-            cells.append(dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH_use, ph=ph))
+            _cell = dict(di=di, dev=dev, spec=spec_txt, lbl=lbl, TH=TH_use, ph=ph)
+            if _rend is not None:
+                _cell['rend'] = _rend
+                _cell['rkey'] = (cur_st, bw, bh, anchor_var.get(), ui_var.get(), orient)
+            cells.append(_cell)
             for w in (cell, title_lbl, l1_lbl, l2_lbl, lbl):
                 try:
                     w.configure(cursor='hand2')
@@ -6041,10 +6058,15 @@ def run_gui_tk():
                 if cname not in ('Locked', 'Unlock', 'Sleep', TRANS_STATE):
                     cname = 'Locked'
                 rkey = (cname, bw, bh, anchor, with_ui, orient)
-                if c.get('rkey') != rkey or c.get('rend') is None:
+                old = c.get('rend')
+                # 静止预览用 CPU ThumbRenderer（启动快且景深正确）；一旦开始播放，升级为 GPU 渲染保持流畅。
+                _upgrade = (old is not None and state.get('gpu_available') and
+                            not isinstance(old, GpuThumbRenderer))
+                if c.get('rkey') != rkey or old is None or _upgrade:
                     gkey = (c.get('di'), c['TH'], bw, bh, anchor, with_ui, orient)
-                    old = c.get('rend')
-                    rend = triple_rends.get(gkey) if is_triple else None
+                    rend = None if _upgrade else (triple_rends.get(gkey) if is_triple else None)
+                    if rend is not None and state.get('gpu_available') and not isinstance(rend, GpuThumbRenderer):
+                        rend = None
                     if rend is None:
                         if old is not None and not is_triple and hasattr(old, 'close'):
                             try:

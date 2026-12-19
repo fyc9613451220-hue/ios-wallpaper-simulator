@@ -40,14 +40,14 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.3.0`）。
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.3.4`）。
 
 ### Windows
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 完整版（单文件） | [`WallpaperSimulator-v1.3.0-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.0-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`WallpaperSimulator-v1.3.0-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.0-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
+| 完整版（单文件） | [`WallpaperSimulator-v1.3.4-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.3.4-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -55,7 +55,7 @@
 
 ### macOS（Apple Silicon）
 
-- [`WallpaperSimulator-v1.3.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.0-macOS-arm64.zip)
+- [`WallpaperSimulator-v1.3.4-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-macOS-arm64.zip)
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -67,9 +67,20 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ### 文件校验
 
-`v1.3.0` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+`v1.3.4` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 
 ## 更新日志
+
+### v1.3.4（2026-12-19，正式版：导出过渡与预览一致 / 弹窗触控与拖入闪退修复 / Mac 静止景深）
+
+版本号由 `v1.3.0` 升级为 **`v1.3.4`**，汇总 v1.3.1～v1.3.4 的修复：
+
+- **修复导出背景切出动画与预览不一致**：软件内 GPU 预览一直正常，问题出在导出走 CPU 绘制时，旋转后的长条背景图仍按旋转前左上角粘贴，导致旋转中心偏移几百像素、背景长条横扫屏幕和大块重影。现恢复预览原本的过渡动画，只修正导出旋转后的粘贴中心坐标并改用双三次重采样，导出视频与预览逐帧一致。
+- **修复导出弹窗抢触控**：点「导出」后主窗口会把置顶抢回去，导致弹窗里的「确定」经常点不到；现在同进程弹窗打开期间主窗口不再置顶，预览区点击抬升也只在真正点中预览区时触发。
+- **修复拖入壁纸后立即拖动窗口闪退**：导入完成后立刻拖窗不再因后台缩略图/预览缓存竞争而崩溃。
+- **修复 Mac 静止状态景深不生效**：不播放动画时，锁屏时钟/日期同样位于 Floating 人物图层下方，人物可正常遮挡时钟。
+- **锁屏时钟可见度与窗口置顶体验**：提升较亮壁纸下时钟的可见度；窗口不在最上层时点击预览区即可回到最上层，不必再点标题栏。
+- **发行包更新**：重新打包 `WallpaperSimulator-v1.3.4-Windows-x64.exe`、`WallpaperSimulator-v1.3.4-Windows-x64-fast.zip`，并由 GitHub Actions 构建 `WallpaperSimulator-v1.3.4-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
 
 ### v1.3.0（2026-12-19，正式版：真机级锁屏时钟可见度 / 人物景深遮挡 / 点击预览抬升窗口）
 

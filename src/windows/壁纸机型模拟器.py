@@ -3574,8 +3574,10 @@ class ThumbRenderer:
         if im is None:
             return
         if abs(rot) > 1e-4:
-            im = im.rotate(-math.degrees(rot), expand=True,
-                           resample=Image.BILINEAR if self.fast else Image.BICUBIC)
+            # expand=True 后画布中心不变；粘贴点必须按旋转后尺寸重新算，否则旋转中心会偏移
+            im = im.rotate(-math.degrees(rot), expand=True, resample=Image.BICUBIC)
+            px += ww / 2.0 - im.width / 2.0
+            py += hh / 2.0 - im.height / 2.0
         if op < 0.999:
             im = im.copy()
             a = im.split()[3].point(lambda v: int(v * op))
@@ -6236,9 +6238,21 @@ def run_gui_direct():
     user32.AttachThreadInput.restype = wintypes.BOOL
     user32.WindowFromPoint.argtypes = [wintypes.POINT]
     user32.WindowFromPoint.restype = wintypes.HWND
+    user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
+    user32.SetWindowPos.restype = wintypes.BOOL
+    user32.PeekMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND,
+                                     wintypes.UINT, wintypes.UINT, wintypes.UINT]
+    user32.PeekMessageW.restype = wintypes.BOOL
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = ctypes.c_ssize_t
     _kernel32 = ctypes.windll.kernel32
     _kernel32.GetCurrentThreadId.restype = wintypes.DWORD
     _my_pid = os.getpid()
+    _HWND_TOPMOST = ctypes.c_void_p(-1 & 0xFFFFFFFFFFFFFFFF)
+    _HWND_NOTOPMOST = ctypes.c_void_p(-2 & 0xFFFFFFFFFFFFFFFF)
 
     def app_focused():
         try:
@@ -6249,37 +6263,100 @@ def run_gui_direct():
         except Exception:
             return False
 
-    def _activate_main_window():
-        """点击右侧预览页面时把整个程序窗口提到最前并激活（GL 子窗口被嵌进 Tk 后
-        系统默认只激活子窗口/不抬升主窗口，导致只有点标题栏才能回到最上层）。"""
+    def _main_root_hwnd():
         try:
-            root_hwnd = user32.GetAncestor(fh, 2) or fh   # GA_ROOT = 2
+            return user32.GetAncestor(fh, 2) or fh   # GA_ROOT = 2
         except Exception:
-            root_hwnd = fh
+            return fh
+
+    def _activate_main_window(force=False):
+        """点击页面内容区时把整个程序窗口提到最前并激活。
+        注意：点击嵌入的 GL 子窗口时，Windows 可能把前台切给同进程的子窗口，
+        此时 GetForegroundWindow() 并不等于 Tk 顶层窗口，不能只按 PID 判断“已激活”。"""
+        root_hwnd = _main_root_hwnd()
+        try:
+            fg0 = user32.GetForegroundWindow()
+            if not force and fg0 == root_hwnd and not user32.IsIconic(root_hwnd):
+                return
+            # 同进程的弹窗（文件选择框 / 消息框 / Tk Toplevel）在最前时，
+            # 主窗口不能把它压下去抢焦点，否则用户会点不到弹窗上的“确定”。
+            if fg0 and fg0 != root_hwnd and fg0 != gl_hwnd:
+                fg_root = user32.GetAncestor(fg0, 2) or fg0
+                if fg_root != root_hwnd:
+                    pid_w = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(fg0, ctypes.byref(pid_w))
+                    if int(pid_w.value) == _my_pid:
+                        return
+        except Exception:
+            pass
         try:
             if user32.IsIconic(root_hwnd):
                 user32.ShowWindow(root_hwnd, 9)         # SW_RESTORE
-            fg = user32.GetForegroundWindow()
-            t_fg = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-            t_cur = _kernel32.GetCurrentThreadId()
-            attached = False
-            if t_fg and t_fg != t_cur:
-                attached = bool(user32.AttachThreadInput(t_cur, t_fg, True))
-            user32.ShowWindow(root_hwnd, 5)             # SW_SHOW
-            user32.BringWindowToTop(root_hwnd)
-            user32.SetForegroundWindow(root_hwnd)
-            if attached:
-                user32.AttachThreadInput(t_cur, t_fg, False)
+        except Exception:
+            pass
+        # 先做一次 TOPMOST → NOTOPMOST，强制把主窗口提到普通窗口 Z 序最上面
+        try:
+            swp = 0x0002 | 0x0001 | 0x0010 | 0x0040   # NOMOVE|NOSIZE|NOACTIVATE|SHOWWINDOW
+            user32.SetWindowPos(root_hwnd, _HWND_TOPMOST, 0, 0, 0, 0, swp)
+            user32.SetWindowPos(root_hwnd, _HWND_NOTOPMOST, 0, 0, 0, 0, swp)
         except Exception:
             pass
         try:
-            root.lift()
-            root.attributes('-topmost', True)
-            root.update_idletasks()
-            root.attributes('-topmost', False)
-            root.focus_force()
+            fg = user32.GetForegroundWindow()
+            t_fg = 0
+            if fg:
+                try:
+                    t_fg = user32.GetWindowThreadProcessId(fg, None)
+                except Exception:
+                    t_fg = 0
+            t_cur = _kernel32.GetCurrentThreadId()
+            try:
+                t_root = user32.GetWindowThreadProcessId(root_hwnd, None)
+            except Exception:
+                t_root = 0
+            attached = []
+            for tt in (t_fg, t_root):
+                if tt and tt != t_cur and tt not in attached:
+                    if user32.AttachThreadInput(t_cur, tt, True):
+                        attached.append(tt)
+            user32.ShowWindow(root_hwnd, 5)             # SW_SHOW
+            user32.BringWindowToTop(root_hwnd)
+            user32.SetForegroundWindow(root_hwnd)
+            for tt in reversed(attached):
+                user32.AttachThreadInput(t_cur, tt, False)
         except Exception:
             pass
+        try:
+            if user32.GetForegroundWindow() != root_hwnd:
+                root.lift()
+                root.attributes('-topmost', True)
+                root.update_idletasks()
+                root.attributes('-topmost', False)
+                root.update_idletasks()
+                root.focus_force()
+        except Exception:
+            pass
+
+    def _on_app_press(event=None):
+        """Tk 左侧面板/标题栏等区域的点击兜底：仅当前台是其他程序时才抬升主窗口。
+        如果前台是同进程的弹窗/文件选择框，或只是 GL 子窗口，交给正常窗口激活处理，
+        避免把弹窗压到后面导致点不到“确定”。"""
+        try:
+            fg = user32.GetForegroundWindow()
+            if not fg or fg == _main_root_hwnd():
+                return
+            fg_root = user32.GetAncestor(fg, 2) or fg
+            if fg_root == _main_root_hwnd():
+                return
+            pid_w = wintypes.DWORD(0)
+            user32.GetWindowThreadProcessId(fg, ctypes.byref(pid_w))
+            if int(pid_w.value) == _my_pid:
+                return
+            _activate_main_window()
+        except Exception:
+            pass
+
+    root.bind_all('<ButtonPress-1>', _on_app_press, add='+')
 
     rc = wintypes.RECT()
     user32.GetClientRect(fh, ctypes.byref(rc))
@@ -6294,10 +6371,51 @@ def run_gui_direct():
     gl_hwnd = gl_win._hwnd
     user32.SetParent(gl_hwnd, fh)
     _st = user32.GetWindowLongW(gl_hwnd, -16)
-    _st = (_st & ~(0x00C00000 | 0x00040000)) | 0x40000000 | 0x10000000
+    # 必须一并清掉 WS_POPUP，否则同时带 WS_CHILD|WS_POPUP 的畸形窗口
+    # 点击预览区时只激活子窗口、不抬升 Tk 顶层主窗口
+    _st = (_st & ~(0x00C00000 | 0x00040000 | 0x80000000)) | 0x40000000 | 0x10000000
     user32.SetWindowLongW(gl_hwnd, -16, _st)
     user32.MoveWindow(gl_hwnd, 0, 0, gl_w, gl_h, True)
+    user32.SetWindowPos(gl_hwnd, None, 0, 0, gl_w, gl_h, 0x0020 | 0x0004 | 0x0010)  # FRAMECHANGED|NOZORDER|NOACTIVATE
     user32.ShowWindow(gl_hwnd, 5)
+
+    def _on_gl_press(x, y, button, modifiers):
+        """点击右侧预览页面（GL 窗口）时立刻把主窗口抬到最前。"""
+        if button == 1:
+            try:
+                if user32.GetForegroundWindow() != _main_root_hwnd():
+                    _activate_main_window()
+            except Exception:
+                pass
+        return None
+    try:
+        gl_win.push_handlers(on_mouse_press=_on_gl_press)
+    except Exception:
+        pass
+
+    def _pump_gl_events():
+        """只派发属于 GL 预览子窗口的消息。
+        不能调用 gl_win.dispatch_events()：pyglet 内部会 PeekMessage(0) 抽走整个线程的
+        消息并 DispatchMessage，其中包含 Tk 主窗口、TkDND 拖放和标题栏拖动消息，
+        在 Tk 的 after 回调里重入 Tk 消息循环会在拖入壁纸后立即拖窗时触发 Fatal abort。"""
+        msg = wintypes.MSG()
+        n = 0
+        try:
+            gl_win._allow_dispatch_event = True
+            while n < 80 and user32.PeekMessageW(ctypes.byref(msg), gl_hwnd, 0, 0, 0x0001):
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+                n += 1
+        finally:
+            try:
+                gl_win._allow_dispatch_event = False
+            except Exception:
+                pass
+        try:
+            gl_win.dispatch_pending_events()
+        except Exception:
+            pass
+
     gl_ctx = _make_direct_ctx(gl_win)
     gpu_lbl.config(text='🎮 显卡直绘：%s（无回读）' % gl_ctx['renderer'])
 
@@ -7631,19 +7749,40 @@ def run_gui_direct():
                 zoom_clamp(state['zoom'])
             state['dirty'] = True
 
-        try:
-            gl_win.dispatch_events()
-        except Exception:
-            pass
-
         sp = wintypes.POINT()
         user32.GetCursorPos(ctypes.byref(sp))
         pt = wintypes.POINT(sp.x, sp.y)
         user32.ScreenToClient(gl_hwnd, ctypes.byref(pt))
         mx, my = pt.x, pt.y
-        inside = (0 <= mx < gl_w and 0 <= my < gl_h)
+        geom_inside = (0 <= mx < gl_w and 0 <= my < gl_h)
+        # 以 WindowFromPoint 做真实命中测试：弹窗/文件选择框盖在预览区上时，
+        # 鼠标坐标虽然仍落在 GL 的矩形范围内，但实际点中的是弹窗，不能当成预览区点击，
+        # 否则轮询会把主窗口反复抬到前台，和弹窗抢触控导致点不到“确定”。
+        hit = user32.WindowFromPoint(sp)
+        fg_hwnd = user32.GetForegroundWindow()
+        fg_root = (user32.GetAncestor(fg_hwnd, 2) or fg_hwnd) if fg_hwnd else 0
+        own_popup_fg = False
+        if fg_hwnd and fg_hwnd not in (_main_root_hwnd(), gl_hwnd) and fg_root != _main_root_hwnd():
+            try:
+                _fg_pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(fg_hwnd, ctypes.byref(_fg_pid))
+                own_popup_fg = (int(_fg_pid.value) == _my_pid)
+            except Exception:
+                own_popup_fg = False
+        inside = bool(geom_inside and hit == gl_hwnd and not own_popup_fg)
         state['mouse'] = (mx, my, inside)
         down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+        # 用户按住鼠标在 GL 预览区之外（拖标题栏移动窗口 / 拖边框缩放窗口）时，
+        # 暂停 GL 消息泵与绘制：既避免在 Windows 的模态拖动循环里重入窗口过程，
+        # 也避免 OpenGL 交换缓冲和窗口移动同时发生。松手后下一帧立即补画。
+        win_dragging = down and not inside
+        if win_dragging:
+            state['dirty'] = True
+        else:
+            try:
+                _pump_gl_events()
+            except Exception:
+                pass
         zoom_on = state.get('zoom') is not None
         if zoom_on:
             hv = inside and zoom_hit_close(mx, my)
@@ -7656,17 +7795,10 @@ def run_gui_direct():
             zoom_on = False
         state['prev_esc'] = esc
         if down and not state['prev_down']:
-            # 点击预览页面：如果本程序不在最前，且鼠标这一下确实落在本程序的窗口上，就把主窗口抬回最前
-            if inside and not app_focused():
-                try:
-                    hit = user32.WindowFromPoint(sp)
-                    hit_pid = wintypes.DWORD(0)
-                    if hit:
-                        user32.GetWindowThreadProcessId(hit, ctypes.byref(hit_pid))
-                    if int(hit_pid.value) == _my_pid:
-                        _activate_main_window()
-                except Exception:
-                    pass
+            # 点击预览页面：前台窗口只要不是 Tk 顶层主窗口（可能是同进程 GL 子窗口或其他程序），
+            # 就把主窗口抬回最前并激活；弹窗在前台时上面已把 inside 判为 False，不会走到这里。
+            if inside and fg_hwnd != _main_root_hwnd():
+                _activate_main_window()
             state['press'] = None
             state['press_moved'] = False
             if inside:
@@ -7752,7 +7884,7 @@ def run_gui_direct():
         else:
             t = state.get('t_frozen', 0.0)
 
-        if playing or state.get('dirty') or state.get('drag'):
+        if (playing or state.get('dirty') or state.get('drag')) and not win_dragging:
             _ds = time.monotonic()
             try:
                 draw_scene(t)
