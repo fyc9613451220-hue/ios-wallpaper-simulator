@@ -13,7 +13,7 @@ if %errorlevel%==0 (
 )
 
 %PY% -m pip install --upgrade pip
-%PY% -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller av
+%PY% -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller av opencv-python-headless numpy
 
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
@@ -27,7 +27,9 @@ if exist dist rmdir /s /q dist
   --hidden-import Crypto.Protocol.KDF ^
   --hidden-import Crypto.Hash.HMAC ^
   --hidden-import Crypto.Hash.SHA1 ^
-  --exclude-module numpy ^
+  --hidden-import cv2 ^
+  --hidden-import numpy ^
+  --additional-hooks-dir "src\windows\build_hooks" ^
   --exclude-module PIL._avif ^
   --exclude-module PIL.AvifImagePlugin ^
   "src\windows\壁纸机型模拟器.py"

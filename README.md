@@ -9,6 +9,8 @@
 > 非 Apple 官方工具，与 Apple 无关；iPhone、iPad 是 Apple Inc. 的商标。  
 > 本仓库只包含软件源码、说明文档与校验文件，**不包含 `.tendies` / `.tendiex` 壁纸包文件**；下方界面截图使用用户自行制作的 `Tokyo_Ghoul.tendies`（东京喰种 / 金木）壁纸包作功能展示，壁纸素材版权归原作者所有。
 
+> **兼容性说明（请先阅读）：** 本工具目前只对已知、已验证的 `.tendies` / `.tendiex` 文件结构做适配；遇到尚未见过的**未知文件结构**（新的 CAML 字段、特殊图层或动画、私有扩展、非标准打包等）时，**可能会出现显示问题**，例如图层错位、比例不对、画面元素缺失、动画异常或黑屏等。这不一定代表壁纸包本身损坏，也不代表所有壁纸包都能 100% 还原。如果遇到显示异常的壁纸包，欢迎在 Issues 附上壁纸包名称、来源和文件结构信息，方便后续补充适配。
+
 ## 软件界面截图
 
 以下截图均来自本软件实际运行，导入用户自制壁纸包 `Tokyo_Ghoul.tendies`（东京喰种 / 金木，390×844 pt，7 条动画）后截取：
@@ -40,14 +42,16 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中（当前版本 `v1.3.4`）。
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 版暂未同步这次更新，现有 macOS 发行包仍为 `v1.3.4`。**
 
-### Windows
+> 再次提醒：**未知文件结构可能会出现显示问题**（错位、比例异常、缺图层、动画异常或黑屏等）；请先确认壁纸包结构是否在已验证范围内，再判断是否为渲染故障。
+
+### Windows（v1.3.31）
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 完整版（单文件） | [`WallpaperSimulator-v1.3.4-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
-| 快速版（推荐） | [`WallpaperSimulator-v1.3.4-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.3.31-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
+| 完整版（单文件） | [`WallpaperSimulator-v1.3.31-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -55,7 +59,7 @@
 
 ### macOS（Apple Silicon）
 
-- [`WallpaperSimulator-v1.3.4-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/WallpaperSimulator-v1.3.4-macOS-arm64.zip)
+- 当前 macOS 发行包：[`WallpaperSimulator-v1.3.4-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v1.3.4/WallpaperSimulator-v1.3.4-macOS-arm64.zip)（**macOS 版暂未同步 Windows v1.3.31 的更新，后续会单独适配发布**）
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -67,9 +71,96 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ### 文件校验
 
-`v1.3.4` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest/download/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+`windows-v1.3.31` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 
 ## 更新日志
+
+### v1.3.31（2026-12-20：Windows 版——修复复杂包播放卡顿与像素画放大发糊）
+
+- **修复高分辨率 / 多动画包播放卡顿**：例如 3176×3176 的 `AnimalCrossingSeasons` 这类多图层包，旧版每帧重复计算全部图层；新版对平铺图层只渲染屏幕可见窗口（像素画最近邻采样），毛玻璃 / 锁屏 UI 合成改用 OpenCV 并缓存玻璃遮罩与底色 LUT，整屏 UI 图层按画布尺寸跨机型共享，静态图层 / 节点参数 / 本地矩阵 / 调色结果按状态缓存复用。本机打包版 7 机型网格状态动画中位帧间隔由约 52ms 降到约 32ms（约 31fps）。
+- **修复小图 / 像素画放大播放发糊与比例异常**：进入放大预览时按当前机型实际显示高度自动标定播放分辨率（从约 480px 起逐档试探，只要单帧 ≤21ms 就继续提档），不再固定使用低分辨率预算。`SuperMarioBros`（390×844）放大播放纹理由约 510px 提升到约 2363px，像素边缘清晰、比例与原画一致，中位帧间隔约 23ms（约 43fps）。
+- **兼容性说明**：本工具只针对已知 / 已验证的壁纸包文件结构做适配；**未知文件结构可能出现显示问题**（错位、比例不对、图层缺失、动画异常或黑屏等），遇到异常请附壁纸包信息反馈，不代表所有壁纸包都能 100% 还原。
+- **发行包**：本版本仅发布 Windows 版（`WallpaperSimulator-v1.3.31-Windows-x64-fast.zip` 与 `WallpaperSimulator-v1.3.31-Windows-x64.exe`），macOS 版暂未同步。
+
+### v1.3.15（2026-12-19：兼容网上新下载的 CAPlayground / PosterKit `.tendies` 包）
+
+- **修复大图只显示中间一条横幅**：支持 CAML 图层静态 `transform` 里的 `scale(...)` 与状态里的 `transform.scale.xy`，像 iPhone_Duo 这类靠静态缩放铺满的壁纸现在能正常铺满全屏。
+- **兼容 iPad 专属包与新版目录**：iPhone 包优先，找不到时自动回退 `~ipad` 包；画布尺寸改读 CAML 根层 bounds，不再被文件名/方形画布误导。
+- **支持 CAPlayground 矢量与文字图层**：纯 `backgroundColor` 圆角形状、`CATextLayer` 文字会栅格化为内存素材（不落盘、不改用户包），PurpleShapes 这类没有位图素材的包不再灰屏。
+- **补齐嵌套 sublayers 与坐标语义**：支持 `<contents type="CGImage" src=...>` 平铺写法、嵌套父层位移/旋转/缩放累积、`anchorPoint`、负 bounds origin、`geometryFlipped` 的 y 轴方向、`hidden` 状态；catvolleyball-lite 这类 iPad 包的猫、球、阴影位置正确显示。
+- **旧包零回归**：用 5 个旧壁纸包逐像素对比，渲染结果与 v1.3.14 完全一致；CPU / GPU / 导出共用同一解析结果。
+- **发行包更新**：Windows 单文件 / 快速版与 macOS arm64 包同步重建，更新 `SHA256SUMS.txt`。
+
+### v1.3.14（2026-12-19：去掉 Dock / 搜索框 3D 凸起感，恢复平面薄层毛玻璃）
+
+- **去掉立体效果**：对照参考绿幕图，Dock 与搜索胶囊本来只是“薄薄一层”平面毛玻璃；移除它们外侧的白色亮边（rim）和底部柔和投影，不再出现凸起/浮雕/3D 质感。
+- **保留真模糊与自适应磨砂**：仍对背后画面做强高斯模糊（sigma 30）+ 提饱和 1.45，白底按背景亮度在约 6%–18% 之间自适应；Windows/macOS 的 CPU、GPU 着色器与导出视频同步。
+- **发行包更新**：`WallpaperSimulator-v1.3.14-Windows-x64.exe`、`WallpaperSimulator-v1.3.14-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.14-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.13（2026-12-19：毛玻璃改为可见的真背景模糊 + 自适应白底）
+
+- **真正做成“模糊”而不是降低透明度**：Dock、搜索胶囊继续对背后画面做双遍高斯模糊（CPU/GPU 同参数），sigma 从 v1.3.12 的 48 调到 30——强模糊仍把漫画线条化成柔和色块，但不会把整块背景平均成一片平灰，模糊层次肉眼可见。
+- **白底改为随背景亮度自适应**：浅色区域约 18% 白色磨砂，深色区域自动降到约 6%，让背景的模糊明暗真正透出来，不再像一块灰色半透明塑料板；同时提饱和 1.45 增加 iOS vibrancy 质感。
+- **三端同步**：Windows CPU、Windows GPU 着色器、macOS CPU、macOS GPU 直绘与导出视频全部使用同一套模糊与自适应材质参数；锁屏手电筒/相机保持深色玻璃底 + 白色图标。
+- **发行包更新**：`WallpaperSimulator-v1.3.13-Windows-x64.exe`、`WallpaperSimulator-v1.3.13-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.13-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.12（2026-12-19：按真实 iOS 18 材质重做毛玻璃）
+
+- **Dock / 搜索胶囊改为 iOS 18 浅色磨砂材质**：不再用黑色蒙层压暗，改为“强高斯模糊 → 提饱和 1.30 → 约 24% 白色半透明叠加”，深色壁纸上会像真机一样提亮成灰雾，浅色壁纸上保持自然的雾面玻璃感；同时补上很淡的玻璃亮边轮廓与原有柔和投影。
+- **背景模糊强度提升到真机级别**：参考画面 884×1920 下的高斯模糊 sigma 从 10 提升到 48（约 22pt 级别），Dock、搜索胶囊与锁屏手电筒/相机按钮背后的漫画线条被压成柔和色雾；锁屏按钮继续保留深色玻璃底 + 白色图标，与真机锁屏一致。
+- **三端渲染同步**：Windows CPU、Windows GPU 直绘着色器、macOS CPU、macOS GPU 直绘与导出视频全部使用同一套材质参数，预览与导出一致。
+- **开源调研说明**：iOS 18 系统 Material 本身为 Apple 私有实现，无官方开源代码；本次参考了公开的 `CustomBlurKit`（iOS 18+ 磨砂玻璃参数）与 `react-native-parity-blur` 的 blur → 饱和度矩阵 → 半透明 overlay 管线，并比对真机 iOS 18 截图取色标定参数。
+- **发行包更新**：`WallpaperSimulator-v1.3.12-Windows-x64.exe`、`WallpaperSimulator-v1.3.12-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.12-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.11（2026-12-19：毛玻璃 UI 更不透明 / 显示版本号）
+
+- **UI 毛玻璃加深**：Dock、底部搜索胶囊、锁屏手电筒/相机按钮统一从约 33% 黑玻璃提高到约 51% 黑玻璃（GLASS_ALPHA 84 → 130），保留背景模糊与清晰图标层，浅色壁纸上不再显得过于透明；CPU 预览、GPU 着色器与导出视频同步生效。
+- **新增版本号显示**：窗口标题栏与左侧标题旁显示 `v1.3.11`，点击版本号可弹出「版本信息」（软件名、版本号、平台）；Windows 与 macOS 同步。
+- **发行包更新**：`WallpaperSimulator-v1.3.11-Windows-x64.exe`、`WallpaperSimulator-v1.3.11-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.11-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.10（2026-12-19：18 系统毛玻璃 / UI 原生清晰度 / 日期减细）
+
+- **UI 原生分辨率重绘**：状态栏、运营商、电池图标、时间与日期等全部按目标像素分辨率直接绘制/缩放，不再“1× 逻辑尺寸绘制后再放大”，修复“中国广电”、电池、时间等文字边缘发糊的问题。
+- **日期字重减细**：锁屏日期描边加粗从 0.055×字号降到 0.010×字号（1080p 下仅约 1px 极轻加粗，缩略图为 0px），不再像上一版那么粗。
+- **iOS 18 风格毛玻璃**：Dock、底部搜索胶囊、锁屏手电筒/相机按钮拆分玻璃底 + 清晰图标两层，运行时对胶囊背后的真实画面做高斯模糊（轻微提饱和）再叠加 33% 深色玻璃；CPU 预览、GPU 直绘与导出视频全部支持。
+- **发行包更新**：`WallpaperSimulator-v1.3.10-Windows-x64.exe`、`WallpaperSimulator-v1.3.10-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.10-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.9（2026-12-19：解锁动画按新参考重标 / 玻璃 UI 统一加深 / 日期加粗 / 修复点击放大）
+
+- **解锁动画按新参考视频逐帧重标**：锁屏整层约 0.23s 快速上滑离屏，桌面状态栏约 0.217s 瞬时出现；底部搜索胶囊 + Dock 从 0.233s 起上滑，约 0.583s 归位并带约 7px 轻微过冲回落，解锁段总长 0.80s。
+- **锁屏快捷键 / Dock / 搜索框统一深色玻璃**：三者统一为约 33% 黑色玻璃（alpha=84），锁屏手电筒与相机按钮加深，浅色壁纸上更清晰；Dock 胶囊圆角由全胶囊改为约 86px 并整体下移，四个无角标图标同步下移；搜索胶囊重画为深色玻璃底 + 清晰白色放大镜与“搜索”。
+- **锁屏日期加粗**：日期文字加同色描边增粗，Windows / macOS 保持一致。
+- **修复点击放大失效**：Windows 预览区命中测试改为接受 GL 子窗口，并补充极快点击兜底，单击机型卡片恢复放大预览；弹窗在前台时不抢触控的逻辑保持不变。
+- **发行包更新**：`WallpaperSimulator-v1.3.9-Windows-x64.exe`、`WallpaperSimulator-v1.3.9-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.9-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.8（2026-12-19：Dock 无角标重抠 / 移除 Folia / 调整解锁节奏 / 恢复锁屏到全天候过渡）
+
+- **Dock 按新绿幕图重新抠图**：四个图标按用户提供的绿幕截图重新抠出，消息图标去掉红色 260 角标，配色与边缘同步更新。
+- **移除桌面 Folia**：按用户要求去掉桌面右上角的 Folia 图标、名称及其斜滑入动画，桌面只保留搜索胶囊与 Dock。
+- **解锁节奏放慢**：锁屏 → 桌面整体从 0.88s 调整为 1.10s（放慢 1.25×，逐帧表按比例拉伸），锁屏整层上滑与 Dock/搜索胶囊上滑更协调。
+- **恢复锁屏 ↔ 全天候过渡动画**：修复 GPU 渲染路径（软件内预览与直绘）在 Locked ↔ Sleep 阶段丢失壁纸/人物图层弹簧过渡的问题；CPU、GPU 与导出视频重新同步。
+- **发行包更新**：`WallpaperSimulator-v1.3.8-Windows-x64.exe`、`WallpaperSimulator-v1.3.8-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.8-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.7（2026-12-19：按参考视频重写状态动画并替换真实桌面 UI）
+
+- **按参考视频逐帧实测重写解锁/回锁运动**：不再使用上滑叠加透明度淡化，锁屏时钟/日期/状态栏/手电筒相机按钮/横条整层刚性上滑离屏（约 0.55s），桌面状态栏瞬时切换；底部搜索胶囊 + Dock 整组随后上滑入位（约 0.37s），Folia 图标与名称从右上角斜滑入并带 2px 轻微回弹；回锁时锁屏整层从屏顶刚性降落（约 0.75s），底部组快速下滑出屏，Folia 斜滑回右上角离场。
+- **真实桌面 UI 素材**：Folia 图标与标签、搜索胶囊、Dock（电话 / Safari / 信息含 260 角标 / 音乐）直接从参考绿幕视频静止帧 chroma-key 抠出透明 PNG 并内嵌到程序，替换原先手绘图标，并按机型高度等比缩放、叠加柔和投影适配浅色漫画背景。
+- **预览与导出同步**：Windows 与 macOS 的 CPU / GPU 预览、单机型导出与批量导出全部走同一套逐帧运动表，导出的状态动画与软件内预览一致。
+- **发行包更新**：`WallpaperSimulator-v1.3.7-Windows-x64.exe`、`WallpaperSimulator-v1.3.7-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.7-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
+
+### v1.3.6（2026-12-19：解锁动画并入状态动画并加速）
+
+- **解锁动画并入「状态动画」**：状态帧栏只保留「三态 / 状态动画」；点击「状态动画」直接播放 锁屏 → 上滑解锁（锁屏时钟/日期/状态栏/手电筒相机按钮/横条上滑淡出，桌面状态栏/搜索胶囊/Folia 图标/Dock 滑入）→ 下滑回锁 → 全天候 → 回锁，不再需要单独切换「解锁动画」。
+- **节奏整体加快**：一轮完整循环压缩到约 4.4s；解锁/回锁/息屏/回锁的弹簧过渡统一加速 1.75×（原本 0.8s 的解锁缩短到约 0.46s），各段停留时间同步缩短，上滑更干脆。
+- **导出同步合并**：单机型导出与批量导出只保留「状态动画」一个入口，导出的 MP4 直接包含上滑解锁、桌面图标/Dock 与全天候全流程；Windows / macOS 两端一致。
+- **修复**：没有显式 `stateTransitions` 的壁纸包现在也能直接播放/导出状态动画（自动复用默认弹簧时长）。
+
+### v1.3.5（2026-12-19：新增上滑解锁动画）
+
+- **新增「解锁动画」状态**：在状态帧栏的「三态 / 状态动画 / 解锁动画」中一键切换，循环演示真实 iPhone 上滑解锁过程——锁屏大时钟、日期、运营商、状态栏、手电筒 / 相机按钮与底部横条上滑淡出，桌面状态栏、搜索胶囊、Folia 图标与 Dock（含角标）由小变大淡入，随后回到锁屏；锁屏时钟同样位于人物图层下方，保留景深遮挡。
+- **全入口支持**：软件内主预览、单机型放大预览、单机型导出与批量导出均支持解锁动画；支持当前 `.tendies` / `.tendiex` 壁纸包直接套用，状态栏自适应已选机型（灵动岛 / 刘海 / iPad）。
+- **Windows / macOS 同步**：两端源码均已更新，并各自完成 CPU / GPU 渲染与 MP4 导出验证。
+- **发行包更新**：`WallpaperSimulator-v1.3.5-Windows-x64.exe`、`WallpaperSimulator-v1.3.5-Windows-x64-fast.zip`、`WallpaperSimulator-v1.3.5-macOS-arm64.zip`，同步更新 `SHA256SUMS.txt`。
 
 ### v1.3.4（2026-12-19，正式版：导出过渡与预览一致 / 弹窗触控与拖入闪退修复 / Mac 静止景深）
 

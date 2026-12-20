@@ -3,6 +3,7 @@
 按各 iPhone 机型画布等比铺满(裁切)并叠加模拟锁屏界面，看看在不同机型上的显示效果。
 """
 import io
+import base64
 import math
 import os
 import re
@@ -40,10 +41,18 @@ def _ensure_faes():
         _HAVE_FAES = False
     return _HAVE_FAES
 
-from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageChops, ImageFilter, ImageEnhance
+try:
+    import pillow_heif as _pillow_heif
+    if hasattr(_pillow_heif, 'register_heif_opener'):
+        _pillow_heif.register_heif_opener()
+except Exception:
+    pass
 
 
 APP_TITLE = '壁纸机型模拟器'
+APP_VERSION = '1.3.31'
+APP_FULL_TITLE = '%s v%s' % (APP_TITLE, APP_VERSION)
 
 # ---------------------------------------------------------------- 运行日志（排查闪退用）
 _APP_LOG_LOCK = threading.Lock()
@@ -1719,9 +1728,27 @@ def _draw_padlock(d, cx, cy, s, alpha=238):
     d.ellipse([cx - 1.35 * s, cy + 1.2 * s, cx + 1.35 * s, cy + 3.9 * s], fill=(8, 10, 16, 185))
 
 
-def _draw_lock_button(layer, cx, cy, r, kind, alpha=238):
-    """iOS 18 锁屏底部手电筒 / 相机快捷按钮：半透明暗圆 + 从真机截图抠出的白色图标。"""
-    ImageDraw.Draw(layer).ellipse([cx - r, cy - r, cx + r, cy + r], fill=(0, 0, 0, 59))
+GLASS_ALPHA = 130  # 18 系统深色玻璃（锁屏快捷按钮）统一暗度
+GLASS_TINT_ALPHA = 46  # v1.3.13: Dock/搜索框浅色磨砂白底上限（约 18%）；暗部自动降到 GLASS_TINT_DARK_ALPHA，让背景模糊透出来
+GLASS_TINT_DARK_ALPHA = 16  # v1.3.13: 深色背景上的白底下限（约 6%），不再把背景糊成一块平灰
+
+
+def _aa_rounded_paste(layer, x0, y0, x1, y1, radius, fill, ss=4):
+    """4× 超采样绘制圆角矩形/圆形再缩回，边缘平滑清晰但不过锐。"""
+    px0 = int(math.floor(x0)) - 2
+    py0 = int(math.floor(y0)) - 2
+    px1 = int(math.ceil(x1)) + 2
+    py1 = int(math.ceil(y1)) + 2
+    w = max(1, px1 - px0 + 1)
+    h = max(1, py1 - py0 + 1)
+    hi = Image.new('RGBA', (w * ss, h * ss), (0, 0, 0, 0))
+    d = ImageDraw.Draw(hi)
+    d.rounded_rectangle([(x0 - px0) * ss, (y0 - py0) * ss, (x1 - px0) * ss, (y1 - py0) * ss],
+                        radius=max(0.0, radius * ss), fill=fill)
+    layer.alpha_composite(hi.resize((w, h), Image.LANCZOS), (px0, py0))
+
+
+def _paste_lock_button_icon(layer, cx, cy, r, kind):
     name = 'torch' if kind == 'flashlight' else 'camera'
     im = _ui_cutout(name)
     sc = (r / 25.0) / 3.0
@@ -1732,23 +1759,1186 @@ def _draw_lock_button(layer, cx, cy, r, kind, alpha=238):
     layer.alpha_composite(im, (int(round(cx - w / 2.0)), int(round(cy - h / 2.0))))
 
 
+def _draw_lock_button(layer, cx, cy, r, kind, alpha=238):
+    """iOS 18 锁屏底部手电筒 / 相机快捷按钮：深色圆形玻璃底 + 真机截图抠出的白色图标。"""
+    _aa_rounded_paste(layer, cx - r, cy - r, cx + r, cy + r, r, (0, 0, 0, GLASS_ALPHA))
+    _paste_lock_button_icon(layer, cx, cy, r, kind)
+
+
 def _today_cn():
     now = datetime.datetime.now()
     wd = ('一', '二', '三', '四', '五', '六', '日')[now.weekday()]
     return '%d月%d日 星期%s' % (now.month, now.day, wd)
 
 
-def _ui_parts(W, H, top):
-    """生成透明底的分层模拟 UI 图层，按机型适配 iOS 18 锁屏布局，返回 dict：
-      hw   = 灵动岛 / 刘海 / Duo 挖孔（任何状态都保留）
-      lock = 锁屏界面（运营商/信号电池、日期、大时钟、小锁、手电/相机按钮、底部横条）
-      desk = 解锁后的桌面状态栏（左上角小时间 + 右侧信号电池，无大时钟/日期/锁图标）"""
+_VIDEO_UI_ASSET_SCALE = 1.25
+_VIDEO_UI_SPRITES_B64 = {
+    'v_dock_glass': (
+        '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',
+        0, 0
+    ),
+    'v_dock_icons': (
+        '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'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEY'
+        'hmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYhmEYBoPL/wcRPHrAraa1wAAAAABJ'
+        'RU5ErkJggg==',
+        0, 0
+    ),
+    'v_search_glass': (
+        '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',
+        0, 0
+    ),
+    'v_search_icons': (
+        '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'
+        'rkJggg==',
+        0, 0
+    ),
+}
+_VIDEO_UI_SPRITE_CACHE = {}
+
+
+def _video_ui_sprite(name):
+    """v1.3.7：解码从参考视频静止帧 chroma-key 抠出的真实桌面 UI 素材（透明 RGBA）。"""
+    im = _VIDEO_UI_SPRITE_CACHE.get(name)
+    if im is not None:
+        return im
+    b64, _rx, _ry = _VIDEO_UI_SPRITES_B64[name]
+    im = Image.open(io.BytesIO(base64.b64decode(b64))).convert('RGBA')
+    _VIDEO_UI_SPRITE_CACHE[name] = im
+    return im
+
+
+def _home_ui_parts(W, H, top):
+    """v1.3.10: 解锁后的桌面 UI 分层（真实 18 系统毛玻璃素材，按目标像素分辨率直接缩放）：
+      home_search_glass / home_dock_glass  Dock/搜索框玻璃轮廓（运行时对背后做强模糊+提饱和+浅色磨砂）
+      home_search_icons / home_dock_icons  无角标的高分辨率图标/文字（透明底）
+      home_search_shadow / home_dock_shadow 胶囊柔和投影
+      home_icons                           空图层（v1.3.8 已去掉 Folia）
+    素材按参考画面 884×1920 的 1.25× 预存，等比缩放到目标高度，仅做一次高质量下采样。"""
+    s = H / 1920.0
+    A = _VIDEO_UI_ASSET_SCALE
+
+    def _scaled_layer(name, ry_ref):
+        im = _video_ui_sprite(name)
+        nw = max(1, int(round(im.width * s / A)))
+        nh = max(1, int(round(im.height * s / A)))
+        rim = im.resize((nw, nh), Image.LANCZOS) if (nw, nh) != im.size else im
+        layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        x = int(round((W - nw) / 2.0))
+        y = int(round(ry_ref * s))
+        layer.alpha_composite(rim, (x, y))
+        return layer
+
+    def _normalize_glass_alpha(layer):
+        # v1.3.11: 内嵌玻璃素材按旧 alpha=84 烘焙，这里按当前 GLASS_ALPHA 重新标定 alpha 上限
+        a = layer.getchannel('A')
+        mx = a.getextrema()[1]
+        if mx and mx != GLASS_ALPHA:
+            lut = [min(255, int(round(v * float(GLASS_ALPHA) / float(mx)))) for v in range(256)]
+            layer.putalpha(a.point(lut))
+        return layer
+
+    def _glass_shadow(glass, sh_op, sh_blur, sh_dy):
+        ga = glass.getchannel('A').point(
+            lambda v: min(255, int(round(v * (255.0 / GLASS_ALPHA) * sh_op))))
+        blk = Image.new('RGBA', (W, H), (0, 0, 0, 255))
+        blk.putalpha(ga)
+        sh = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        sh.alpha_composite(blk, (0, max(1, int(round(sh_dy * s)))))
+        sh = sh.filter(ImageFilter.GaussianBlur(max(0.8, sh_blur * s)))
+        sh._glass_bbox = sh.getbbox()
+        return sh
+
+    search_glass = _normalize_glass_alpha(_scaled_layer('v_search_glass', 1546))
+    dock_glass = _normalize_glass_alpha(_scaled_layer('v_dock_glass', 1656))
+    search_glass._glass_bbox = search_glass.getbbox()
+    dock_glass._glass_bbox = dock_glass.getbbox()
+    out = {
+        'home_icons': Image.new('RGBA', (W, H), (0, 0, 0, 0)),
+        # v1.3.14: 按参考图做回“薄薄一层”平面毛玻璃——去掉 Dock/搜索框的投影与亮边，
+        # 不产生 3D 凸起/浮雕感；只保留模糊背景 + 自适应浅色磨砂这一层。
+        'home_search_glass': search_glass,
+        'home_search_icons': _scaled_layer('v_search_icons', 1546),
+        'home_dock_glass': dock_glass,
+        'home_dock_icons': _scaled_layer('v_dock_icons', 1656),
+    }
+    for _k in ('home_search_icons', 'home_dock_icons'):
+        out[_k]._glass_bbox = out[_k].getbbox()
+    return out
+
+
+_UI_PARTS_CACHE = {}
+
+
+def _ui_parts(W, H, top, pt_w=None):
+    """生成透明底分层 UI。v1.3.10 起 W/H 即目标像素尺寸，全部按目标分辨率原生绘制
+    （不再先画 1x 再放大，状态栏/运营商/电池/时间/图标边缘保持清晰）；
+    pt_w 为机型逻辑宽度（用于保留旧版按逻辑像素设定的缩放系数）。"""
+    if pt_w is None:
+        pt_w = W
+    # v1.3.31: 同一画布尺寸的 UI 分层完全一致（网格里 7 台默认机型只用 4 种画布），
+    # 缓存后各 CpuDirectDevice / 标定渲染器共享，省掉每台机重复构建 ~10 份整屏图层。
+    _uk = (int(W), int(H), str(top), round(float(pt_w), 3))
+    _hit = _UI_PARTS_CACHE.get(_uk)
+    if _hit is not None:
+        return _hit
+    p = float(W) / float(max(1.0, pt_w))      # 目标像素 / 逻辑像素
+    pt_w = float(pt_w)
+
     hw = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     dh = ImageDraw.Draw(hw)
     lock = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(lock)
     desk = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     dd = ImageDraw.Draw(desk)
+    lock_bar = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    btn_glass = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    btn_icons = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     u = min(W, H)
     landscape = W > H
     is_ipad = top == 'ipad'
@@ -1766,12 +2956,13 @@ def _ui_parts(W, H, top):
     carrier_x = time_x = None
     if is_island:
         k = W / 402.0
+        k_pt = pt_w / 402.0
         sb_cy = 32.5 * k
         side_l = round(45 * k)
         carrier_x = round(43.7 * k)
         time_x = round(52 * k)
         side_r = round(35 * k)
-        st_s = max(0.88, min(1.06, W / 402.0))
+        st_s = max(0.88, min(1.06, k_pt))
         lock_cy = round(68 * k)
         lock_s = 1.24 * k
         date_y = round(92 * k)
@@ -1783,7 +2974,7 @@ def _ui_parts(W, H, top):
         sb_cy = round(21 * k)
         side_l = round(27 * k)
         side_r = round(25 * k)
-        st_s = max(0.88, min(1.06, W / 402.0))
+        st_s = max(0.88, min(1.06, pt_w / 402.0))
         lock_cy = round(66 * k)
         lock_s = 1.20 * k
         date_y = round(88 * k)
@@ -1795,7 +2986,7 @@ def _ui_parts(W, H, top):
         sb_cy = round(11 * k)
         side_l = round(14 * k)
         side_r = round(12 * k)
-        st_s = max(0.86, min(1.0, W / 402.0))
+        st_s = max(0.86, min(1.0, pt_w / 402.0))
         lock_cy = 0; lock_s = 1.0
         date_y = round(H * 0.118)
         clk_y = round(H * 0.196)
@@ -1803,8 +2994,9 @@ def _ui_parts(W, H, top):
         date_size = round(16 * k)
     elif is_ipad:
         k = u / 834.0
-        sb_cy = round(13 * min(1.15, max(0.9, k)))
-        side_l = round(20 * min(1.15, max(0.9, k)))
+        _kr = max(0.9, min(1.15, pt_w / 834.0))
+        sb_cy = round(13 * _kr * p)
+        side_l = round(20 * _kr * p)
         side_r = side_l
         st_s = 1.02
         lock_cy = 0; lock_s = 1.0
@@ -1826,7 +3018,8 @@ def _ui_parts(W, H, top):
         date_size = round(17 * k)
     elif is_duo_inner:
         k = u / 669.0
-        sb_cy = round(15 * min(1.2, max(0.9, k)))
+        _kr = max(0.9, min(1.2, pt_w / 669.0))
+        sb_cy = round(15 * _kr * p)
         side_l = round(22 * k)
         side_r = side_l
         st_s = 1.04
@@ -1846,6 +3039,7 @@ def _ui_parts(W, H, top):
         date_y = round(H * 0.11); clk_y = round(H * 0.19)
         clk_size = round(100 * k); date_size = round(19 * k)
 
+    st_px = st_s * p  # 状态栏/运营商切图的真正像素缩放（3x 真机截图 -> 目标像素）
     if carrier_x is None:
         carrier_x = side_l
     if time_x is None:
@@ -1860,81 +3054,82 @@ def _ui_parts(W, H, top):
 
     # ---- 状态栏（按 iOS 18 真机参考：锁屏左运营商、解锁左时间；右侧信号 / Wi-Fi / 电池）
     status = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    ds = ImageDraw.Draw(status)
     if show_status:
-        icons_lock = _status_icons_layer(W, H, sb_cy, st_s, side_r, is_ipad, which='lock')
-        icons_home = _status_icons_layer(W, H, sb_cy, st_s, side_r, is_ipad, which='home')
+        icons_lock = _status_icons_layer(W, H, sb_cy, st_px, side_r, is_ipad, which='lock')
+        icons_home = _status_icons_layer(W, H, sb_cy, st_px, side_r, is_ipad, which='home')
         status.alpha_composite(icons_lock)
         desk.alpha_composite(icons_home)
         if show_carrier:
-            # 运营商“中国联通”直接使用真机截图抠出的字形（与参考图完全一致）
-            _paste_ui_cutout(status, 'carrier', carrier_x + 1.3 * st_s, sb_cy - (18.5 / 3.0) * st_s, st_s)
-        # 桌面左上角时间直接用真机截图抠出的“17:46”字形（与参考图一致）
-        _paste_ui_cutout(desk, 'home_time', time_x + 0.7 * st_s, sb_cy - (18.5 / 3.0) * st_s, st_s)
+            _paste_ui_cutout(status, 'carrier', carrier_x + 1.3 * st_px, sb_cy - (18.5 / 3.0) * st_px, st_px)
+        _paste_ui_cutout(desk, 'home_time', time_x + 0.7 * st_px, sb_cy - (18.5 / 3.0) * st_px, st_px)
 
     # ---- 顶部形态（硬件层，独立于锁屏界面，解锁时保留）
     if top in ('island', 'island_small'):
         if top == 'island_small':
-            iw, ih = min(W - 36, 95), 37
+            iw = min(W - round(36 * p), round(95 * p))
         else:
-            iw, ih = min(W - 36, 126), 37
+            iw = min(W - round(36 * p), round(126 * p))
+        ih = max(1, round(37 * p))
         ix0 = W // 2 - iw // 2
-        iy0 = 11
-        # v9: 4x 超采样绘制灵动岛（胶囊 + 镜头圆），LANCZOS 缩回后边缘带抗锯齿
+        iy0 = max(0, round(11 * p))
         _S = 4
         _it = Image.new('RGBA', (iw * _S, ih * _S), (0, 0, 0, 0))
         _id = ImageDraw.Draw(_it)
         _id.rounded_rectangle([0, 0, iw * _S - 1, ih * _S - 1],
                               radius=(ih * _S) / 2.0, fill=(0, 0, 0, 255))
-        _lcx = (iw - max(14, round(iw * 0.175))) * _S
+        _loff = max(14 * p, iw * 0.175)
+        _lcx = (iw - _loff) * _S
         _lcy = (ih / 2.0) * _S
-        _id.ellipse([_lcx - 4.2 * _S, _lcy - 4.2 * _S, _lcx + 4.2 * _S, _lcy + 4.2 * _S],
-                    fill=(8, 11, 18, 255))
-        _id.ellipse([_lcx - 2.0 * _S, _lcy - 2.0 * _S, _lcx + 2.0 * _S, _lcy + 2.0 * _S],
-                    fill=(3, 5, 10, 255))
+        _id.ellipse([_lcx - 4.2 * p * _S, _lcy - 4.2 * p * _S,
+                     _lcx + 4.2 * p * _S, _lcy + 4.2 * p * _S], fill=(8, 11, 18, 255))
+        _id.ellipse([_lcx - 2.0 * p * _S, _lcy - 2.0 * p * _S,
+                     _lcx + 2.0 * p * _S, _lcy + 2.0 * p * _S], fill=(3, 5, 10, 255))
         hw.alpha_composite(_it.resize((iw, ih), Image.LANCZOS), (ix0, iy0))
     elif top == 'notch':
-        nw, nh = min(W - 80, 157), 34
+        nw = min(W - round(80 * p), max(1, round(157 * p)))
+        nh = max(1, round(34 * p))
         nx0 = W // 2 - nw // 2
-        # v9: 刘海 + 听筒条同样 4x 超采样抗锯齿（只画屏幕内可见的 0..nh 区域）
         _S = 4
         _nt = Image.new('RGBA', (nw * _S, nh * _S), (0, 0, 0, 0))
         _nd = ImageDraw.Draw(_nt)
         _nd.rounded_rectangle([0, -nh * _S, nw * _S - 1, nh * _S - 1],
-                              radius=21 * _S, fill=(0, 0, 0, 255))
-        _spw, _sph = 44, 5
+                              radius=21 * p * _S, fill=(0, 0, 0, 255))
+        _spw, _sph = max(1, round(44 * p)), max(1, round(5 * p))
         _sx0 = (nw // 2 - _spw // 2) * _S
-        _nd.rounded_rectangle([_sx0, 9 * _S, _sx0 + _spw * _S - 1, (9 + _sph) * _S - 1],
+        _sy0 = round(9 * p)
+        _nd.rounded_rectangle([_sx0, _sy0 * _S, _sx0 + _spw * _S - 1, (_sy0 + _sph) * _S - 1],
                               radius=(_sph * _S) / 2.0, fill=(26, 28, 34, 255))
         hw.alpha_composite(_nt.resize((nw, nh), Image.LANCZOS), (nx0, 0))
     elif is_duo_outer:
-        ccx, ccy = W - 36, 36
-        cr = 13
+        ccx, ccy = W - round(36 * p), round(36 * p)
+        cr = 13 * p
         dh.ellipse([ccx - cr, ccy - cr, ccx + cr, ccy + cr], fill=(0, 0, 0, 255))
-        dh.ellipse([ccx - 5.2, ccy - 5.2, ccx + 5.2, ccy + 5.2], fill=(7, 13, 24, 255))
-        dh.ellipse([ccx - 2.0, ccy - 2.0, ccx + 2.0, ccy + 2.0], fill=(2, 4, 9, 255))
-    elif is_duo_inner:
-        pass
+        dh.ellipse([ccx - 5.2 * p, ccy - 5.2 * p, ccx + 5.2 * p, ccy + 5.2 * p], fill=(7, 13, 24, 255))
+        dh.ellipse([ccx - 2.0 * p, ccy - 2.0 * p, ccx + 2.0 * p, ccy + 2.0 * p], fill=(2, 4, 9, 255))
 
-    # ---- 小锁、日期与锁屏大时钟（仅锁屏层）
+    # ---- 小锁、日期与锁屏大时钟（仅锁屏层 / 时间层）
     if show_padlock:
         _draw_padlock(d, W // 2, lock_cy, lock_s)
-    # ---- 日期与大时钟单独成层（真机景深：时间在人物图层下面，会被主体遮挡）
     time_layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     f_date = _ui_font('semibold', max(10, date_size))
-    # 日期暗影：先画到透明层上再做高斯模糊，亮底上比 1px 偏移影清楚得多
     dstr = _today_cn()
     sh_date = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     sd = ImageDraw.Draw(sh_date)
     sd.text((W // 2, date_y + round(2.2 * k)), dstr, font=f_date, anchor='mm', fill=(0, 0, 0, 130))
     sd.text((W // 2, date_y + round(0.9 * k)), dstr, font=f_date, anchor='mm', fill=(0, 0, 0, 85))
-    sh_date = sh_date.filter(ImageFilter.GaussianBlur(max(0.8, 1.25 * k)))
+    sh_date = sh_date.filter(ImageFilter.GaussianBlur(max(0.8 * p, 1.25 * k)))
     time_layer.alpha_composite(sh_date)
-    ImageDraw.Draw(time_layer).text((W // 2, date_y), dstr, font=f_date, anchor='mm',
-                                     fill=(255, 255, 255, 255))
+    # v1.3.10: 日期加粗从 0.055×字号 降到 0.010×字号（高清下仅 1px 极轻加粗，低清缩略图 0px）
+    _date_sw = max(0, int(round(date_size * 0.010)))
+    _td = ImageDraw.Draw(time_layer)
+    if _date_sw > 0:
+        _td.text((W // 2, date_y), dstr, font=f_date, anchor='mm',
+                 fill=(255, 255, 255, 255), stroke_width=_date_sw, stroke_fill=(255, 255, 255, 255))
+    else:
+        _td.text((W // 2, date_y), dstr, font=f_date, anchor='mm', fill=(255, 255, 255, 255))
     _paste_ui_clock(time_layer, W // 2, clk_y, clk_size)
 
-    # ---- 底部手电筒 / 相机快捷按钮（仅锁屏层；iPad / Duo 不画）
+    # ---- 底部手电筒 / 相机快捷按钮（锁屏层；v1.3.10 同步拆出毛玻璃层与图标层）
     if show_buttons:
         if is_se:
             rb = round(19 * k)
@@ -1942,25 +3137,54 @@ def _ui_parts(W, H, top):
             bx = round(34 * k)
         else:
             bk = W / 402.0
-            rb = max(18, round(25.0 * bk))
+            rb = max(18 * p, round(25.0 * bk))
             bx = round(70.8 * bk)
             by = round(H - 75.17 * bk)
-        _draw_lock_button(lock, bx, by, rb, 'flashlight')
-        _draw_lock_button(lock, W - bx, by, rb, 'camera')
+        for _cx, _kind in ((bx, 'flashlight'), (W - bx, 'camera')):
+            _draw_lock_button(lock, _cx, by, rb, _kind)                 # 旧版/静态回退用
+            _aa_rounded_paste(btn_glass, _cx - rb, by - rb, _cx + rb, by + rb, rb, (0, 0, 0, GLASS_ALPHA))
+            _paste_lock_button_icon(btn_icons, _cx, by, rb, _kind)
+    btn_glass._glass_bbox = btn_glass.getbbox()
+    btn_icons._glass_bbox = btn_icons.getbbox()
+    btn_rim = _make_glass_rim(btn_glass, 0.14)
 
     # ---- 底部横条（仅锁屏层；SE 没有 Home Indicator）
     if top != 'se':
-        hbw = min(150, max(56, round(min(W, H) * 0.335))) if is_ipad else min(148, max(56, round(W * 0.335)))
-        hbh = 5
-        d.rounded_rectangle([W // 2 - hbw // 2, H - 13, W // 2 + hbw // 2, H - 13 + hbh],
-                            radius=hbh // 2.0, fill=(255, 255, 255, 205))
-    lock_rest = lock                          # 只剩底部按钮 + 横条（不含日期/大时钟）
+        if is_ipad:
+            hbw = min(round(150 * p), max(round(56 * p), round(min(W, H) * 0.335)))
+        else:
+            hbw = min(round(148 * p), max(56 * round(p) if p >= 1 else 56 * p,
+                                         round(W * 0.335)))
+        hbh = max(1, round(5 * p))
+        _bar_y = H - round(13 * p)
+        _bx0 = W // 2 - hbw // 2
+        _bx1 = W // 2 + hbw // 2
+        _aa_rounded_paste(lock_bar, _bx0, _bar_y, _bx1, _bar_y + hbh, hbh / 2.0,
+                          (255, 255, 255, 205))
+        lock.alpha_composite(lock_bar)
+    lock_bar._glass_bbox = lock_bar.getbbox()
+
+    # 旧版静态合成层（三态缩略图 / draw_mock_ui 等直接使用）
+    lock_rest = lock
     lock_aod = Image.alpha_composite(lock_rest, time_layer)
     lock_full = Image.alpha_composite(lock_aod, status)
     lock_front = Image.alpha_composite(lock_rest, status)
-    return {'hw': hw, 'lock': lock_full, 'lock_aod': lock_aod,
-            'time': time_layer, 'lock_rest': lock_rest, 'lock_front': lock_front,
-            'status': status, 'desk': desk}
+    parts = {'hw': hw, 'lock': lock_full, 'lock_aod': lock_aod,
+             'time': time_layer, 'lock_rest': lock_rest, 'lock_front': lock_front,
+             'lock_bar': lock_bar, 'lock_btn_glass': btn_glass, 'lock_btn_rim': btn_rim,
+             'lock_btn_icons': btn_icons,
+             'status': status, 'desk': desk}
+    parts.update(_home_ui_parts(W, H, top))
+    for _k in ('lock_bar', 'lock_btn_glass', 'lock_btn_rim', 'lock_btn_icons'):
+        if not hasattr(parts[_k], '_glass_bbox'):
+            parts[_k]._glass_bbox = parts[_k].getbbox()
+    try:
+        if len(_UI_PARTS_CACHE) > 24:
+            _UI_PARTS_CACHE.clear()
+        _UI_PARTS_CACHE[_uk] = parts
+    except Exception:
+        pass
+    return parts
 
 
 def _ui_layer(W, H, top, mode='lock'):
@@ -2077,16 +3301,33 @@ def build_sheet(src, base_w, base_h, devices, anchor='center', with_ui=True,
 
 # ---------------------------------------------------------------- 单机型三态对比图 / 三态对比动画导出
 SHEET_BG = (18, 20, 26)
-STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏'}
+STATE_CN = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '息屏', '解锁动画': '上滑解锁'}
 STATE_ORDER = ('Locked', 'Unlock', 'Sleep')
 TRIPLE_STATE = '三态'   # 状态帧「三态」选项：同时查看 Locked / Unlock / Sleep（直接复用已缓存的帧）
-TRANS_STATE = '状态动画'   # 状态帧「状态动画」选项：按包内 stateTransitions 播放 锁屏→解锁→锁屏→息屏→锁屏 循环
+TRANS_STATE = '状态动画'   # v1.3.6：状态动画 = 锁屏 → 上滑解锁（含桌面图标/Dock）→ 下滑回锁 → 全天候 → 回锁
+UNLOCK_ANIM_STATE = '解锁动画'   # v1.3.5 遗留常量（v1.3.6 起解锁动画已合并进「状态动画」，界面不再单独提供）
+# 解锁动画（已并入状态动画）的节拍；比 v1.3.5 的 4.7s 更紧凑。
+UNLOCK_ANIM_LOCK_HOLD = 0.45
+UNLOCK_ANIM_FWD = 1.10  # v1.3.8: 0.88→1.10s（放慢 1.25×）
+UNLOCK_ANIM_HOME_HOLD = 1.05
+UNLOCK_ANIM_BACK = 0.75
+UNLOCK_ANIM_TAIL = 0.25
+UNLOCK_ANIM_TOTAL = (UNLOCK_ANIM_LOCK_HOLD + UNLOCK_ANIM_FWD + UNLOCK_ANIM_HOME_HOLD +
+                     UNLOCK_ANIM_BACK + UNLOCK_ANIM_TAIL)
 STATE_CACHE_SCALE = 3.0   # 载入时把三态缓存帧按 3× 分辨率渲染，三态缩略/放大预览都不糊
 DEFAULT_SPRING = dict(damping=50.0, mass=2.0, stiffness=300.0, velocity=0.0, duration=0.8)
-TRANS_LOCK_HOLD = 0.9      # 开场锁屏停留
-TRANS_UNLOCK_HOLD = 2.0    # 解锁态停留
-TRANS_LOCK_GAP = 0.7       # 回锁后、去息屏前在锁屏停留
-TRANS_SLEEP_HOLD = 2.0     # 全天候/息屏停留
+# v1.3.6 状态动画节拍：停留更短 + 过渡弹簧整体加速（时间轴与 layer_geom_transition 共用同一倍率）
+STATE_ANIM_SPEED = 1.75
+STATE_ANIM_MAX_TRANS = 1.0   # 弹簧原始时长先封顶到 1.0s，再除以 STATE_ANIM_SPEED（最长约 0.57s）
+TRANS_LOCK_HOLD = 0.45    # 开场锁屏停留
+TRANS_UNLOCK_HOLD = 1.05  # 解锁桌面停留
+TRANS_LOCK_GAP = 0.28     # 回锁后、去息屏前在锁屏停留
+TRANS_SLEEP_HOLD = 0.80   # 全天候/息屏停留
+# v1.3.7 参考视频逐帧实测节拍：解锁动作从锁屏开始上滑到全部归位约 0.88s（其中锁屏整层 0.55s 滑出）；
+# 回锁从锁屏顶部落下到完全归位约 0.75s。这两个时长不再被 STATE_ANIM_SPEED 压缩。
+TRANS_FWD_DUR = 0.80  # v1.3.9: 按新参考视频重新标定（锁屏约 0.23s 滑出，底部约 0.35s 上滑+轻微过冲）
+_FWD_REF_DUR = 0.80   # v1.3.9 新参考视频逐帧表标定基准时长（与 TRANS_FWD_DUR 1:1）
+TRANS_BACK_DUR = 0.75
 SLEEP_DIM_STRENGTH = 0.30  # 全天候(Sleep)画面减暗强度：叠 30% 黑色（0.45 会把深色壁纸压成一片黑，看着像糊）
 
 
@@ -2308,7 +3549,7 @@ def _has_av_encoder():
 
 def _single_state_cycle_pkg(pkg):
     """返回用于单机型状态动画的 pkg：没有显式 stateTransitions 时，复用默认弹簧时长合成状态过渡，
-    保证任意壁纸包都能导出 锁屏→解锁→回锁→全天候→回锁 循环。"""
+    保证任意壁纸包都能导出 锁屏 → 上滑解锁 → 回锁 → 全天候 → 回锁 循环。"""
     if pkg.get('has_transitions'):
         return pkg
     p2 = dict(pkg)
@@ -2318,12 +3559,23 @@ def _single_state_cycle_pkg(pkg):
 
 
 def _single_state_label_text(pkg, t):
-    cn = {'Locked': '锁屏', 'Unlock': '解锁', 'Sleep': '全天候'}
-    if pkg.get('has_transitions'):
-        sA, sB, te, ph = transition_timeline(pkg, t)
-        if ph:
-            return '%s → %s' % (cn.get(sA, sA), cn.get(sB, sB))
-        return '%s · %s' % (cn.get(sA, sA), sA)
+    """状态动画底部动态标签：与合并后的解锁 UI 阶段一致。"""
+    sA, sB, te, ph = transition_timeline(pkg, t)
+    cyc = transition_cycle(pkg)
+    if ph:
+        if sA == 'Locked' and sB == 'Unlock':
+            p = _ease01(te / max(0.01, cyc['fwd']))
+            return '上滑解锁中…' if p < 0.55 else '进入桌面…'
+        if sA == 'Unlock' and sB == 'Locked':
+            return '下滑回锁…'
+        if sA == 'Locked' and sB == 'Sleep':
+            return '进入全天候…'
+        if sA == 'Sleep' and sB == 'Locked':
+            return '返回锁屏…'
+    if sA == 'Unlock':
+        return '桌面 · 解锁完成'
+    if sA == 'Sleep':
+        return '全天候 · Sleep'
     return '锁屏 · Locked'
 
 
@@ -2340,7 +3592,9 @@ def _fit_text_width(text, font, max_w):
         return text
 
 
-def _single_state_video_template(pkg, dev, tw, th, title='', subtitle=''):
+def _single_state_video_template(pkg, dev, tw, th, title='', subtitle='',
+                                 anim_label='单机型状态动画',
+                                 footer_note='模拟 UI 效果 · 非真机截图 · 循环：锁屏 → 解锁 → 回锁 → 全天候 → 回锁'):
     """单机型状态动画视频模板：竖屏居中展示一台手机，顶部标题、底部动态状态标签区。"""
     name, W, H, sc, top = dev
     k = max(0.45, th / 1100.0)
@@ -2360,7 +3614,7 @@ def _single_state_video_template(pkg, dev, tw, th, title='', subtitle=''):
     title = title or (name + ' 状态动画')
     _probe = ImageDraw.Draw(Image.new('RGB', (8, 8)))
     try:
-        _note_w = int(_probe.textlength('单机型状态动画', font=f_sub))
+        _note_w = int(_probe.textlength(anim_label, font=f_sub))
     except Exception:
         _note_w = 0
     _title_max = max(60, W_out - PADX * 2 - _note_w - int(round(16 * k)))
@@ -2371,15 +3625,14 @@ def _single_state_video_template(pkg, dev, tw, th, title='', subtitle=''):
             name, pkg['W'], pkg['H'], ' + 模拟锁屏界面叠加' if True else '')
     dr.text((PADX, int(round(54 * k))), subtitle, font=f_sub, fill=(150, 156, 170))
     # 右上角小字标注
-    dr.text((W_out - PADX, int(round(24 * k))), '单机型状态动画', font=f_sub,
+    dr.text((W_out - PADX, int(round(24 * k))), anim_label, font=f_sub,
             fill=(120, 170, 190), anchor='ra')
     sx = (W_out - tw) // 2
     avail_h = H_out - HEAD - FOOT
     sy = HEAD + max(0, (avail_h - th) // 2)
     # 底部提示
     dr.text((W_out // 2, H_out - int(round(16 * k))),
-            '模拟 UI 效果 · 非真机截图 · 循环：锁屏 → 解锁 → 回锁 → 全天候 → 回锁',
-            font=f_note, fill=(112, 118, 132), anchor='ms')
+            footer_note, font=f_note, fill=(112, 118, 132), anchor='ms')
     return tmpl, sx, sy, k
 
 
@@ -2454,9 +3707,11 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
                                   fps=24, max_duration=30.0, max_frames=900,
                                   progress=None, thumb_h=1200, title='', pkg_name='',
                                   cancel_event=None):
-    """导出单机型状态动画视频：一台手机依次播放 锁屏 → 解锁 → 回锁 → 全天候 → 回锁 循环（一轮）。
+    """导出单机型状态动画 MP4（一轮）：锁屏 → 上滑解锁（桌面图标/Dock）→ 下滑回锁 → 全天候 → 回锁。
     - 优先 .mp4（PyAV / libx264），环境缺少编码器或指定 .gif 时回退 GIF；
     - 返回 (实际保存路径, 帧数, 帧率, 时长秒, 说明文字)。"""
+    anim_cn = '状态动画'
+    anim_state = TRANS_STATE
     pkg_eff = _single_state_cycle_pkg(pkg)
     total = float(transition_cycle(pkg_eff)['total'])
     dur = max(0.5, min(total, float(max_duration)))
@@ -2466,29 +3721,36 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
         gif_mode = True
         out_path = os.path.splitext(out_path)[0] + '.gif'
     sub = '%s · %s · 单机型' % (dev[0], '模拟锁屏界面' if with_ui else '原画预览')
+    anim_label = '单机型' + anim_cn
+    footer_note = '模拟 UI 效果 · 非真机截图 · 循环：锁屏 → 上滑解锁 → 桌面 → 回锁 → 全天候 → 回锁'
+
+    def _label(_t):
+        return _single_state_label_text(pkg_eff, _t)
+
     if gif_mode:
         fps = min(fps, 12)
         dur_g = min(dur, 8.0)
         n = max(2, min(int(round(dur_g * fps)), 96))
         th = min(int(thumb_h), 640)
         tr = ThumbRenderer(pkg_eff, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True, fast=True)
-        tmpl, sx, sy, k = _single_state_video_template(pkg, dev, tr.tw, th,
-                                                       title='%s · %s 状态动画' % (base, dev[0]), subtitle=sub)
+        tmpl, sx, sy, k = _single_state_video_template(
+            pkg, dev, tr.tw, th, title='%s · %s %s' % (base, dev[0], anim_cn), subtitle=sub,
+            anim_label=anim_label, footer_note=footer_note)
         frames = []
         for i in range(n):
             if cancel_event is not None and cancel_event.is_set():
                 raise _ExportCancelled()
             t = dur_g * i / n
             frame = tmpl.copy()
-            im = tr.render(TRANS_STATE, t)
+            im = tr.render(anim_state, t)
             frame.paste(im, (sx, sy), im)
-            _draw_single_state_pill(frame, _single_state_label_text(pkg_eff, t), k)
+            _draw_single_state_pill(frame, _label(t), k)
             frames.append(frame.convert('P', palette=Image.ADAPTIVE, colors=128))
             if progress:
                 progress(i + 1, n)
         frames[0].save(out_path, save_all=True, append_images=frames[1:],
                        duration=max(20, int(round(1000.0 * dur_g / n))), loop=0, optimize=True)
-        return out_path, n, n / dur_g, dur_g, 'GIF 动图（单机型状态动画，%d 帧）' % n
+        return out_path, n, n / dur_g, dur_g, 'GIF 动图（单机型%s，%d 帧）' % (anim_cn, n)
 
     _log('导出: 准备导入 PyAV（thread=%s）' % threading.current_thread().name)
     import av
@@ -2501,8 +3763,9 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
         n, rate, dur, fps, th, dev[0], anchor, with_ui))
     tr = ThumbRenderer(pkg_eff, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True, fast=True)
     _log('导出: ThumbRenderer 创建完成 tw=%s th=%s' % (tr.tw, th))
-    tmpl, sx, sy, k = _single_state_video_template(pkg, dev, tr.tw, th,
-                                                   title='%s · %s 状态动画' % (base, dev[0]), subtitle=sub)
+    tmpl, sx, sy, k = _single_state_video_template(
+        pkg, dev, tr.tw, th, title='%s · %s %s' % (base, dev[0], anim_cn), subtitle=sub,
+        anim_label=anim_label, footer_note=footer_note)
     w, h = tmpl.size
     pw, ph = w + (w & 1), h + (h & 1)
     _log('导出: 模板完成 %dx%d -> %dx%d，准备 av.open(%s)' % (w, h, pw, ph, out_path))
@@ -2549,7 +3812,7 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
         try:
             if _pool is not None:
                 def _job(_i, _tt):
-                    return _trs[_i % _nw].render(TRANS_STATE, _tt)
+                    return _trs[_i % _nw].render(anim_state, _tt)
                 _futs = _submit(0, min(n, _chunk))
             else:
                 _futs = None
@@ -2559,7 +3822,7 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
                 if _futs is not None:
                     _ims = [f.result() for f in _futs]
                 else:
-                    _ims = [tr.render(TRANS_STATE, dur * _i / n) for _i in range(c0, c1)]
+                    _ims = [tr.render(anim_state, dur * _i / n) for _i in range(c0, c1)]
                 _futs = _next_futs
                 for _i, im in zip(range(c0, c1), _ims):
                     if cancel_event is not None and cancel_event.is_set():
@@ -2568,7 +3831,7 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
                     t = dur * _i / n
                     frame = tmpl.copy()
                     frame.paste(im, (sx, sy), im)
-                    _draw_single_state_pill(frame, _single_state_label_text(pkg_eff, t), k)
+                    _draw_single_state_pill(frame, _label(t), k)
                     if (pw, ph) != frame.size:
                         bg = Image.new('RGB', (pw, ph), SHEET_BG)
                         bg.paste(frame, (0, 0))
@@ -2606,8 +3869,8 @@ def export_single_state_animation(pkg, dev, out_path, anchor='center', with_ui=T
         else:
             _log('导出: container.close 完成')
     _log('导出: 成功 %s' % out_path)
-    return out_path, n, float(rate), dur, 'MP4（H.264 单机型状态动画，%d 帧，%g fps，%d×%d）' % (
-        n, float(rate), pw, ph)
+    return out_path, n, float(rate), dur, 'MP4（H.264 单机型%s，%d 帧，%g fps，%d×%d）' % (
+        anim_cn, n, float(rate), pw, ph)
 
 
 def _unique_video_path(outdir, prefix, ext):
@@ -2624,12 +3887,13 @@ def _unique_video_path(outdir, prefix, ext):
 
 def export_single_state_animations_batch(items, dev, outdir, anchor='center', with_ui=True,
                                          progress=None, thumb_h=1200, fps=24, cancel_event=None):
-    """批量导出多个壁纸包的单机型状态动画；items 为 [(path, parsed_pkg), ...]。
+    """批量导出多个壁纸包的单机型状态动画（含上滑解锁/桌面/全天候）；items 为 [(path, parsed_pkg), ...]。
     progress(file_idx_0based, total_files, base, frame_i, frame_n)。返回 (results, errors)：
     results=[(out_path, base, note)], errors=[(path, msg)]"""
     os.makedirs(outdir, exist_ok=True)
-    _log('批量导出开始: %d 个文件, dev=%s, outdir=%s, anchor=%s, ui=%s, thumb_h=%s, fps=%s' % (
-        len(items), dev[0], outdir, anchor, with_ui, thumb_h, fps))
+    anim_cn = '状态动画'
+    _log('批量导出开始: %d 个文件, dev=%s, outdir=%s, anchor=%s, ui=%s, thumb_h=%s, fps=%s, mode=%s' % (
+        len(items), dev[0], outdir, anchor, with_ui, thumb_h, fps, anim_cn))
     ext = '.mp4' if _has_av_encoder() else '.gif'
     _log('批量导出: 编码器检查完成 ext=%s' % ext)
     results, errors = [], []
@@ -2638,7 +3902,7 @@ def export_single_state_animations_batch(items, dev, outdir, anchor='center', wi
         if cancel_event is not None and cancel_event.is_set():
             raise _ExportCancelled()
         base = os.path.splitext(os.path.basename(path))[0]
-        prefix = '状态动画_%s_%s' % (base[:36], _safe_fname(dev[0]))
+        prefix = '%s_%s_%s' % (anim_cn, base[:36], _safe_fname(dev[0]))
         out_path = _unique_video_path(outdir, prefix, ext)
         _log('批量导出: 开始第 %d/%d 个: %s -> %s' % (idx + 1, total, path, out_path))
 
@@ -2649,7 +3913,7 @@ def export_single_state_animations_batch(items, dev, outdir, anchor='center', wi
         try:
             res = export_single_state_animation(
                 pkg, dev, out_path, anchor, with_ui, fps=fps, thumb_h=thumb_h,
-                progress=_prog, title='%s 状态动画' % base, pkg_name=base,
+                progress=_prog, title='%s %s' % (base, anim_cn), pkg_name=base,
                 cancel_event=cancel_event)
         except _ExportCancelled:
             raise
@@ -2868,18 +4132,3027 @@ def open_wallpaper_package(pkg_path, password=None):
     return z
 
 
-def parse_tendies(pkg_path, password=None):
-    """解析 iPhone 版 .tendies / .tendiex 包（自动识别画布尺寸）：图层、状态值、关键帧动画。"""
+def _caml_mat_mul(m1, m2):
+    """2D 仿射矩阵乘法：先应用 m2，再应用 m1。m=(a,b,c,d,tx,ty)。
+    (x,y) -> (a*x + c*y + tx, b*x + d*y + ty)"""
+    a1, b1, c1, d1, tx1, ty1 = m1
+    a2, b2, c2, d2, tx2, ty2 = m2
+    return (a1 * a2 + c1 * b2,
+            b1 * a2 + d1 * b2,
+            a1 * c2 + c1 * d2,
+            b1 * c2 + d1 * d2,
+            a1 * tx2 + c1 * ty2 + tx1,
+            b1 * tx2 + d1 * ty2 + ty1)
+
+
+def _caml_mat_apply(m, x, y):
+    a, b, c, d, tx, ty = m
+    return (a * x + c * y + tx, b * x + d * y + ty)
+
+
+_CAML_FONT_CACHE = {}
+
+
+def _load_caml_font(px, name=''):
+    key = (int(round(px)), str(name or ''))
+    f = _CAML_FONT_CACHE.get(key)
+    if f is not None:
+        return f
+    px = max(4, int(round(px)))
+    cands = []
+    low = str(name or '').lower()
+    if 'bold' in low:
+        cands += ['C:/Windows/Fonts/segoeuib.ttf', 'C:/Windows/Fonts/arialbd.ttf',
+                  '/System/Library/Fonts/Supplemental/Arial Bold.ttf']
+    if 'mono' in low:
+        cands += ['C:/Windows/Fonts/consola.ttf', '/System/Library/Fonts/Menlo.ttc']
+    cands += ['C:/Windows/Fonts/segoeui.ttf', 'C:/Windows/Fonts/arial.ttf',
+              'C:/Windows/Fonts/msyh.ttc',
+              '/System/Library/Fonts/SFNS.ttf', '/System/Library/Fonts/Helvetica.ttc',
+              '/System/Library/Fonts/Supplemental/Arial.ttf',
+              '/System/Library/Fonts/PingFang.ttc', '/Library/Fonts/Arial.ttf']
+    for p in cands:
+        try:
+            if os.path.exists(p):
+                f = ImageFont.truetype(p, px)
+                break
+        except Exception:
+            continue
+    if f is None:
+        try:
+            f = ImageFont.load_default()
+        except Exception:
+            f = None
+    _CAML_FONT_CACHE[key] = f
+    return f
+
+
+def _caml_vector_image(L):
+    """把 CAPlayground 纯 CALayer 矢量层（backgroundColor/圆角/文本）栅格化为 RGBA 素材。"""
+    w = max(1.0, float(L.get('w', 1.0)))
+    h = max(1.0, float(L.get('h', 1.0)))
+    mx = max(w, h)
+    sf = 3.0 if mx <= 400 else (2.0 if mx <= 800 else (1.6 if mx <= 1600 else 1.0))
+    sf = max(0.4, min(sf, 1600.0 / mx))
+    iw, ih = max(1, int(round(w * sf))), max(1, int(round(h * sf)))
+    im = Image.new('RGBA', (iw, ih), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    fill = L.get('fill')
+    if fill is not None:
+        rad = max(0.0, float(L.get('radius', 0) or 0) * sf)
+        rad = min(rad, min(iw, ih) / 2.0)
+        if rad > 0.5:
+            dr.rounded_rectangle([0, 0, iw - 1, ih - 1], radius=rad, fill=tuple(fill) + (255,))
+        else:
+            dr.rectangle([0, 0, iw - 1, ih - 1], fill=tuple(fill) + (255,))
+    txt = L.get('text')
+    if txt:
+        txt = str(txt)
+        tc = L.get('text_color') or (255, 255, 255)
+        fs = float(L.get('font_size') or max(8.0, h * 0.5)) * sf
+        font = _load_caml_font(fs, L.get('font_name', ''))
+        if font is not None:
+            try:
+                al = L.get('text_align') or 'center'
+                if al == 'left':
+                    dr.text((max(1, int(iw * 0.04)), ih // 2), txt, font=font,
+                            fill=tuple(tc) + (255,), anchor='lm')
+                else:
+                    dr.text((iw // 2, ih // 2), txt, font=font,
+                            fill=tuple(tc) + (255,), anchor='mm')
+            except Exception:
+                try:
+                    dr.text((2, max(0, (ih - int(fs)) // 2)), txt, font=font,
+                            fill=tuple(tc) + (255,))
+                except Exception:
+                    pass
+    return im
+
+
+def _materialize_caml_vectors(pkg):
+    """给无位图素材的矢量/文字层生成内存素材并写入 pkg['orig']（不碰 zip）。"""
+    n = 0
+    for layers, _ in pkg.get('groups', []):
+        for L in layers:
+            if L.get('asset'):
+                continue
+            if L.get('fill') is None and not L.get('text'):
+                continue
+            try:
+                im = _caml_vector_image(L)
+            except Exception:
+                continue
+            key = '__camlvec__%d_%s' % (n, L.get('id', '') or 'x')
+            n += 1
+            pkg.setdefault('orig', {})[key] = im
+            L['asset'] = key
+
+
+# ================================================================ v1.3.16 全量 CAPlayground / PosterKit 结构解析
+# 从 CAPlayground 开源仓库的 serializeLayer.ts / serializeCAML.ts 对照全网真实壁纸包补充：
+#   - 所有图层类型：CALayer / CATextLayer / CAGradientLayer / CATransformLayer / CAReplicatorLayer /
+#     CAEmitterLayer(+CAEmitterCell) / CABackdropLayer(liquidGlass) / CASDFLayer / CASDFElementLayer
+#   - 目录布局：background/floating/foreground 分文件与单文件 wallpaper.ca（含 BACKGROUND/FLOATING 子树）
+#   - 状态/属性组：LKStateSetValue(final=false 关键帧忽略)、CGPoint/CGColor/string/nil、style/wallpaperPropertyGroups
+#   - 动画：关键帧 keyTimes/calculationMode、CGPoint/CGColor/string/CGImage(contents 视频帧)、backgroundColor/colors
+#   - 滤镜/混合/裁剪/边框/圆角/文本换行/Replicator/Emitter/3D 旋转/真实 4x4 矩阵链
+
+_CAML2_LAYER_TAGS = ('CALayer', 'CATextLayer', 'CAGradientLayer', 'CATransformLayer',
+                     'CAReplicatorLayer', 'CAEmitterLayer', 'CABackdropLayer',
+                     'CASDFLayer', 'CASDFElementLayer')
+
+def _c2_is_layer_tag(tag):
+    """v1.3.17: 接受任意 *Layer 标签；未知 CA 子类按通用 CALayer 解析，避免新结构被白名单丢弃。"""
+    t = str(tag or '').split('}')[-1]
+    return bool(t) and (t in _CAML2_LAYER_TAGS or t.endswith('Layer'))
+
+def _c2_tag(e):
+    return e.tag.split('}')[-1]
+
+def _c2_f(x, default=0.0):
+    try:
+        return float(x)
+    except Exception:
+        return default
+
+def _c2_bool(x):
+    return str(x).strip().lower() in ('1', 'true', 'yes', 'y')
+
+def _c2_parse_color(txt, default_a=255):
+    """解析 'r g b' / 'r g b a' / '#rrggbb' / ('r g b a')，返回 (r,g,b,a)。"""
+    if txt is None:
+        return None
+    if isinstance(txt, (tuple, list)):
+        p = [float(v) for v in txt]
+        if len(p) >= 4:
+            mult = 255.0 if max(p[:4]) <= 1.001 else 1.0
+            return tuple(max(0, min(255, int(round(v * mult)))) for v in p[:4])
+        if len(p) >= 3:
+            mult = 255.0 if max(p[:3]) <= 1.001 else 1.0
+            return (max(0, min(255, int(round(p[0] * mult)))),
+                    max(0, min(255, int(round(p[1] * mult)))),
+                    max(0, min(255, int(round(p[2] * mult)))), default_a)
+        return None
+    s = str(txt).strip()
+    if not s:
+        return None
+    if s.startswith('#'):
+        h = s[1:]
+        try:
+            if len(h) == 6:
+                return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), default_a)
+            if len(h) == 8:
+                return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), int(h[6:8], 16))
+        except Exception:
+            return None
+    try:
+        toks = s.replace(',', ' ').split()
+        p = [float(v) for v in toks]
+        if len(p) >= 3:
+            # CAML 的 CGColor 使用扩展 sRGB 浮点（允许负值或 >1，如 HDR/鲜艳色），
+            # 不能因为某个分量 >1 就误判成 0-255 整数色。
+            _is_float_tok = any(('.' in tk or 'e' in tk.lower()) for tk in toks[:3])
+            _has_ext = any((v < 0.0 or v > 1.001) for v in p[:3])
+            _norm = (max(p[:3]) <= 1.001 and min(p[:3]) >= 0.0) or _is_float_tok or (_has_ext and max(abs(v) for v in p[:3]) <= 4.0)
+            mult = 255.0 if _norm else 1.0
+            a = default_a
+            if len(p) >= 4:
+                if _norm:
+                    a = int(round(max(0.0, min(1.0, p[3])) * 255.0))
+                else:
+                    a = int(round(max(0.0, min(255.0, p[3]))))
+            return (max(0, min(255, int(round(p[0] * mult)))),
+                    max(0, min(255, int(round(p[1] * mult)))),
+                    max(0, min(255, int(round(p[2] * mult)))), a)
+    except Exception:
+        pass
+    return None
+
+
+def _c2_parse_scale_transform(tr):
+    """解析字符串 transform / instanceTransform，返回 (sx, sy, rz, rx, ry)。"""
+    sx = sy = 1.0
+    rz = rx = ry = 0.0
+    s = tr or ''
+    m = re.search(r'scale\s*\(\s*([-+]?[0-9.eE]+)(?:\s*,\s*([-+]?[0-9.eE]+))?', s)
+    if m:
+        try:
+            sx = float(m.group(1))
+            sy = float(m.group(2)) if m.group(2) is not None else sx
+        except Exception:
+            sx = sy = 1.0
+    for mm in re.finditer(r'rotate\s*\(\s*([-+]?[0-9.eE]+)\s*(deg|rad)?\s*(?:,\s*([-+]?[0-9.eE]+)\s*,\s*([-+]?[0-9.eE]+)\s*,\s*([-+]?[0-9.eE]+))?', s):
+        try:
+            ang = float(mm.group(1))
+            if (mm.group(2) or 'deg') == 'deg':
+                ang = math.radians(ang)
+            axis = None
+            if mm.group(3) is not None:
+                ax, ay, az = float(mm.group(3) or 0), float(mm.group(4) or 0), float(mm.group(5) or 0)
+                if abs(ax - 1) < 1e-3 and abs(ay) < 1e-3 and abs(az) < 1e-3:
+                    axis = 'x'
+                elif abs(ay - 1) < 1e-3 and abs(ax) < 1e-3 and abs(az) < 1e-3:
+                    axis = 'y'
+                elif abs(az - 1) < 1e-3 and abs(ax) < 1e-3 and abs(ay) < 1e-3:
+                    axis = 'z'
+            if axis == 'x':
+                rx += ang
+            elif axis == 'y':
+                ry += ang
+            elif axis == 'z' or axis is None:
+                rz += ang
+        except Exception:
+            pass
+    return sx, sy, rz, rx, ry
+
+def _c2_parse_transform(el):
+    attrs = el.attrib
+    tr = attrs.get('transform', '')
+    sx, sy, rz, rx, ry = _c2_parse_scale_transform(tr)
+    # CAPlayground 同时写出 transform.rotation.*（弧度），优先使用
+    if 'transform.rotation.z' in attrs:
+        rz = _c2_f(attrs.get('transform.rotation.z'), rz)
+    if 'transform.rotation.x' in attrs:
+        rx = _c2_f(attrs.get('transform.rotation.x'), rx)
+    if 'transform.rotation.y' in attrs:
+        ry = _c2_f(attrs.get('transform.rotation.y'), ry)
+    if 'transform.scale.xy' in attrs:
+        sx = sy = _c2_f(attrs.get('transform.scale.xy'), 1.0)
+    elif 'transform.scale' in attrs:
+        sx = sy = _c2_f(attrs.get('transform.scale'), 1.0)
+    return sx, sy, rz, rx, ry
+
+def _c2_parse_anim(a):
+    """解析一个 <animation>：返回兼容旧 _eval_anim 的 dict，额外支持 keyTimes/离散/颜色/帧。"""
+    kp = a.attrib.get('keyPath', '')
+    vals = []
+    vals_el = None
+    for ch in a:
+        if _c2_tag(ch) == 'values':
+            vals_el = ch
+            break
+    if vals_el is not None:
+        for v in vals_el:
+            vt = _c2_tag(v)
+            try:
+                if vt == 'CGPoint':
+                    p = [float(x) for x in v.attrib.get('value', '0 0').replace(',', ' ').split()]
+                    vals.append((p[0], p[1]) if len(p) >= 2 else (0.0, 0.0))
+                elif vt == 'CGSize':
+                    p = [float(x) for x in v.attrib.get('value', '0 0').replace(',', ' ').split()]
+                    vals.append((p[0], p[1]) if len(p) >= 2 else (0.0, 0.0))
+                elif vt in ('CGColor', 'NSColor'):
+                    vals.append(_c2_parse_color(v.attrib.get('value', '')) or (0, 0, 0, 255))
+                elif vt == 'CGImage':
+                    vals.append(v.attrib.get('src', ''))
+                elif vt in ('real', 'integer', 'float', 'double'):
+                    vals.append(float(v.attrib.get('value', '0')))
+                elif vt == 'string':
+                    vals.append(v.attrib.get('value', ''))
+                elif vt == 'boolean':
+                    vals.append(1.0 if _c2_bool(v.attrib.get('value', '0')) else 0.0)
+                elif vt == 'colors':
+                    cols = []
+                    for cc in v:
+                        if _c2_tag(cc) in ('CGColor', 'NSColor'):
+                            cols.append(_c2_parse_color(cc.attrib.get('value', '')) or (0, 0, 0, 255))
+                    vals.append(tuple(cols))
+                else:
+                    if 'value' in v.attrib:
+                        try:
+                            vals.append(float(v.attrib['value']))
+                        except Exception:
+                            vals.append(v.attrib['value'])
+            except Exception:
+                pass
+    if not vals:
+        return None
+    dur = _c2_f(a.attrib.get('duration', '0'), 0.0)
+    spd = _c2_f(a.attrib.get('speed', '1'), 1.0)
+    if dur <= 0 or abs(spd) < 1e-9:
+        return None
+    auto = _c2_bool(a.attrib.get('autoreverses', '0'))
+    rep = str(a.attrib.get('repeatCount', '')).lower()
+    repdur = str(a.attrib.get('repeatDuration', '')).lower()
+    rep_inf = rep in ('inf', 'infinity') or repdur in ('inf', 'infinity')
+    if not rep_inf:
+        try:
+            rep_inf = float(rep) > 1e8
+        except Exception:
+            pass
+    mode = a.attrib.get('calculationMode') or a.attrib.get('calcMode') or 'linear'
+    kt = []
+    for ch in a:
+        if _c2_tag(ch) == 'keyTimes':
+            for tv in ch:
+                try:
+                    kt.append(float(tv.attrib.get('value', '0')))
+                except Exception:
+                    pass
+    if kt:
+        if max(kt) > 1.5:
+            # 有些包写的是秒数而非 0..1
+            kt = [x / max(1e-6, kt[-1]) for x in kt]
+    return dict(kp=kp, vals=vals, duration=dur, speed=spd, auto=auto, rep_inf=rep_inf,
+                key_times=kt, mode=(mode or 'linear').lower(),
+                begin=_c2_f(a.attrib.get('beginTime', '0'), 0.0),
+                offset=_c2_f(a.attrib.get('timeOffset', '0'), 0.0),
+                fill=str(a.attrib.get('fillMode', '')).lower())
+
+def _c2_parse_anims(el):
+    out = []
+    for ch in el:
+        if _c2_tag(ch) != 'animations':
+            continue
+        for a in ch:
+            # v1.3.21: 老版 Xcode/CAPlayground 导出的动画有时是 <p key="animation-1" type="CAKeyframeAnimation">，
+            # 与 <animation> 字段一致（DVDcolor 的 position.x / colorAdd 动画全是 <p>）。
+            if _c2_tag(a) not in ('animation', 'p'):
+                continue
+            an = _c2_parse_anim(a)
+            if an is not None:
+                out.append(an)
+    return out
+
+
+def _c2_parse_filters(el):
+    filters = []
+    for ch in el:
+        ct = _c2_tag(ch)
+        if ct not in ('filters', 'filter'):
+            continue
+        for f in ch:
+            ft = _c2_tag(f)
+            if ft not in ('CAFilter', 'CIFilter'):
+                continue
+            if not _c2_bool(f.attrib.get('enabled', 'true')):
+                continue
+            name = f.attrib.get('filter', '') or f.attrib.get('name', '')
+            d = dict(type=name, name=f.attrib.get('name', name))
+            for k, v in f.attrib.items():
+                if k.startswith('input'):
+                    try:
+                        d[k] = float(v)
+                    except Exception:
+                        d[k] = v
+            for sub in f.iter():
+                st = _c2_tag(sub)
+                if st in ('inputIntensity', 'inputRadius', 'inputAmount', 'inputAngle', 'inputSaturation', 'inputContrast'):
+                    try:
+                        d[st] = float(sub.attrib.get('value', '0'))
+                    except Exception:
+                        pass
+                elif st in ('inputColor', 'inputColor0', 'inputColor1'):
+                    _rawc = sub.attrib.get('value', '')
+                    try:
+                        _vals = [float(x) for x in _rawc.replace(',', ' ').split()[:3]]
+                        if len(_vals) == 3:
+                            d[st] = tuple(_vals)
+                            d[st + 'Opacity'] = _c2_f(sub.attrib.get('opacity', '1'), 1.0)
+                    except Exception:
+                        pass
+            if 'filter' not in str(d.get('type', '')) and d.get('type') == 'displacementMap':
+                pass
+            filters.append(d)
+    return filters
+
+
+def _c2_parse_state_value(sv):
+    """返回 (has_value, value)"""
+    for v in sv:
+        if _c2_tag(v) != 'value':
+            continue
+        typ = v.attrib.get('type', '')
+        raw = v.attrib.get('value', '')
+        if typ == 'CGPoint':
+            p = [float(x) for x in raw.replace(',', ' ').split()]
+            return True, (p[0], p[1]) if len(p) >= 2 else None
+        if typ in ('CGColor', 'NSColor'):
+            return True, _c2_parse_color(raw)
+        if typ == 'string':
+            return True, raw
+        if typ in ('integer', 'real', 'float', 'double', 'CGFloat'):
+            try:
+                return True, float(raw)
+            except Exception:
+                return True, None
+        if typ == 'boolean':
+            return True, (1.0 if _c2_bool(raw) else 0.0)
+        if raw != '':
+            try:
+                return True, float(raw)
+            except Exception:
+                return True, raw
+        return True, None
+    return False, None
+
+def _c2_parse_emitter(el):
+    a = el.attrib
+    def _pt(s, default=(0.0, 0.0)):
+        try:
+            p = [float(v) for v in str(s).replace(',', ' ').split()]
+            return (p[0], p[1]) if len(p) >= 2 else default
+        except Exception:
+            return default
+    def _parse_cell(c):
+        ca = c.attrib
+        cell = dict(name=ca.get('name', ''), src=None,
+                    birth_rate=_c2_f(ca.get('birthRate', '6'), 6.0),
+                    lifetime=_c2_f(ca.get('lifetime', '1'), 1.0),
+                    lifetime_range=_c2_f(ca.get('lifetimeRange', '0')),
+                    velocity=_c2_f(ca.get('velocity', '0')),
+                    velocity_range=_c2_f(ca.get('velocityRange', '0')),
+                    emission_range=_c2_f(ca.get('emissionRange', '0')),
+                    emission_longitude=_c2_f(ca.get('emissionLongitude', '0')),
+                    emission_latitude=_c2_f(ca.get('emissionLatitude', '0')),
+                    spin=_c2_f(ca.get('spin', '0')),
+                    spin_range=_c2_f(ca.get('spinRange', '0')),
+                    scale=_c2_f(ca.get('scale', '1'), 1.0),
+                    scale_range=_c2_f(ca.get('scaleRange', '0')),
+                    scale_speed=_c2_f(ca.get('scaleSpeed', '0')),
+                    alpha_range=_c2_f(ca.get('alphaRange', '0')),
+                    alpha_speed=_c2_f(ca.get('alphaSpeed', '0')),
+                    x_accel=_c2_f(ca.get('xAcceleration', '0')),
+                    y_accel=_c2_f(ca.get('yAcceleration', '0')),
+                    z_accel=_c2_f(ca.get('zAcceleration', '0')),
+                    color=_c2_parse_color(ca.get('color')) or (255, 255, 255, 255),
+                    red_range=_c2_f(ca.get('redRange', '0')),
+                    green_range=_c2_f(ca.get('greenRange', '0')),
+                    blue_range=_c2_f(ca.get('blueRange', '0')),
+                    alpha_range2=_c2_f(ca.get('alphaRange', '0')),
+                    contents_scale=_c2_f(ca.get('contentsScale', '1'), 1.0),
+                    enabled=_c2_bool(ca.get('enabled', '1')),
+                    orientation_range=_c2_f(ca.get('orientationRange', '0')),
+                    rotation_range=_c2_f(ca.get('rotationRange', ca.get('orientationRange', '0'))),
+                    red_speed=_c2_f(ca.get('redSpeed', '0'), 0.0),
+                    green_speed=_c2_f(ca.get('greenSpeed', '0'), 0.0),
+                    blue_speed=_c2_f(ca.get('blueSpeed', '0'), 0.0),
+                    particle_type=ca.get('particleType', 'sprite'), sub_cells=[])
+        for sub in c:
+            st = _c2_tag(sub)
+            if st == 'contents':
+                if sub.attrib.get('src'):
+                    cell['src'] = sub.attrib.get('src')
+                else:
+                    for g in sub:
+                        if _c2_tag(g) == 'CGImage':
+                            cell['src'] = g.attrib.get('src')
+            elif st == 'color':
+                col = _c2_parse_color(sub.attrib.get('value', ''))
+                if col:
+                    cell['color'] = col
+            elif st == 'emitterBehaviors':
+                # v1.3.21: CAEmitterBehavior(colorOverLife) 颜色渐变曲线
+                for bh in sub:
+                    if _c2_tag(bh) != 'CAEmitterBehavior':
+                        continue
+                    bname = str(bh.attrib.get('behavior') or bh.attrib.get('name') or '')
+                    if bname != 'colorOverLife':
+                        continue
+                    locs = []; cols = []
+                    for bsub in bh:
+                        bt = _c2_tag(bsub)
+                        if bt == 'locations':
+                            for it in bsub:
+                                try:
+                                    locs.append(float(it.attrib.get('value', '0')))
+                                except Exception:
+                                    locs.append(0.0)
+                        elif bt == 'colors':
+                            for it in bsub:
+                                try:
+                                    vals = [float(v) for v in str(it.attrib.get('value', '')).replace(',', ' ').split()]
+                                    if len(vals) >= 3:
+                                        opac = float(it.attrib.get('opacity', '1'))
+                                        cols.append((vals[0], vals[1], vals[2], vals[3] if len(vals) >= 4 else opac))
+                                except Exception:
+                                    pass
+                    if cols:
+                        if not locs:
+                            locs = [k / float(max(1, len(cols) - 1)) for k in range(len(cols))]
+                        cell['color_over_life'] = dict(locs=locs, colors=cols)
+            elif st == 'emitterCells':
+                # v1.3.21: 嵌套 emitterCells（如 i_am_in 的 Spawner→Trail）
+                for gc in sub:
+                    if _c2_tag(gc) == 'CAEmitterCell':
+                        cell['sub_cells'].append(_parse_cell(gc))
+        return cell
+    em = dict(position=_pt(a.get('emitterPosition', '0 0')),
+              size=_pt(a.get('emitterSize', '0 0')),
+              shape=a.get('emitterShape', 'point'),
+              mode=a.get('emitterMode', 'volume'),
+              render=a.get('renderMode', 'unordered'),
+              birth_rate=_c2_f(a.get('birthRate', '1'), 1.0),
+              lifetime=_c2_f(a.get('lifetime', '1'), 1.0),
+              velocity=_c2_f(a.get('velocity', '1'), 1.0),
+              spin=_c2_f(a.get('spin', '1'), 1.0),
+              scale=_c2_f(a.get('scale', '1'), 1.0),
+              cells=[])
+    for ch in el:
+        if _c2_tag(ch) != 'emitterCells':
+            continue
+        for c in ch:
+            if _c2_tag(c) == 'CAEmitterCell':
+                em['cells'].append(_parse_cell(c))
+    return em
+
+
+def _c2_parse_path_data(s):
+    """解析 CAML CAShapeLayer path（数字在前、命令字母在后的 CoreGraphics 风格）。
+    返回命令列表 + bbox：('M',x,y) ('L',x,y) ('C',c1x,c1y,c2x,c2y,x,y) ('Z',)"""
+    if not s:
+        return [], None
+    toks = str(s).replace(',', ' ').split()
+    cmds = []
+    nums = []
+    minx = miny = 1e30
+    maxx = maxy = -1e30
+    def _upd(x, y):
+        nonlocal minx, miny, maxx, maxy
+        if x < minx: minx = x
+        if x > maxx: maxx = x
+        if y < miny: miny = y
+        if y > maxy: maxy = y
+    for tk in toks:
+        try:
+            nums.append(float(tk))
+            continue
+        except Exception:
+            pass
+        c = tk.lower()
+        if c == 'm':
+            for i in range(0, len(nums) - 1, 2):
+                x, y = nums[i], nums[i + 1]
+                _upd(x, y)
+                cmds.append(('M' if i == 0 else 'L', x, y))
+        elif c == 'l':
+            for i in range(0, len(nums) - 1, 2):
+                x, y = nums[i], nums[i + 1]
+                _upd(x, y)
+                cmds.append(('L', x, y))
+        elif c == 'c':
+            for i in range(0, len(nums) - 5, 6):
+                x1, y1, x2, y2, x, y = nums[i:i + 6]
+                _upd(x1, y1); _upd(x2, y2); _upd(x, y)
+                cmds.append(('C', x1, y1, x2, y2, x, y))
+        elif c == 'h':
+            cmds.append(('Z',))
+        # q/s/t 等少见命令忽略
+        nums = []
+    if not cmds or maxx < minx:
+        return [], None
+    return cmds, (minx, miny, maxx, maxy)
+
+
+def _c2_path_shift(cmds, dx, dy):
+    out = []
+    for c in cmds:
+        if c[0] == 'Z':
+            out.append(c)
+        elif c[0] in ('M', 'L'):
+            out.append((c[0], c[1] - dx, c[2] - dy))
+        elif c[0] == 'C':
+            out.append(('C', c[1] - dx, c[2] - dy, c[3] - dx, c[4] - dy, c[5] - dx, c[6] - dy))
+    return out
+
+
+def _c2_path_flatten(cmds, steps=14):
+    """把命令列表展平成若干子路径点列（纹理局部坐标）。"""
+    subs = []
+    cur = []
+    pen = (0.0, 0.0)
+    start = (0.0, 0.0)
+    for c in cmds:
+        op = c[0]
+        if op == 'M':
+            if cur:
+                subs.append(cur)
+            pen = (c[1], c[2]); start = pen; cur = [pen]
+        elif op == 'L':
+            pen = (c[1], c[2]); cur.append(pen)
+        elif op == 'C':
+            x0, y0 = pen
+            x1, y1, x2, y2, x3, y3 = c[1:7]
+            for k in range(1, steps + 1):
+                u = k / float(steps)
+                v = 1.0 - u
+                x = v*v*v*x0 + 3*v*v*u*x1 + 3*v*u*u*x2 + u*u*u*x3
+                y = v*v*v*y0 + 3*v*v*u*y1 + 3*v*u*u*y2 + u*u*u*y3
+                cur.append((x, y))
+            pen = (x3, y3)
+        elif op == 'Z':
+            if cur:
+                if cur[0] != cur[-1]:
+                    cur.append(cur[0])
+                subs.append(cur)
+                cur = []
+            pen = start
+    if cur:
+        subs.append(cur)
+    return subs
+
+
+def _c2_parse_node(el, parent, view, prefix, ctx):
+    a = el.attrib
+    etype = _c2_tag(el)
+    if not _c2_is_layer_tag(etype):
+        return None
+    sid_raw = a.get('id') or ('__anon_%d' % ctx['anon'])
+    ctx['anon'] += 1
+    sid = prefix + ':' + sid_raw
+    name = a.get('name', '')
+    try:
+        bv = [float(v) for v in a.get('bounds', '0 0 0 0').replace(',', ' ').split()]
+    except Exception:
+        bv = [0.0, 0.0, 0.0, 0.0]
+    if len(bv) >= 4:
+        bx, by, bw, bh = bv[0], bv[1], bv[2], bv[3]
+    elif len(bv) == 2:
+        bx, by, bw, bh = 0.0, 0.0, bv[0], bv[1]
+    else:
+        bx = by = 0.0
+        bw = bh = 1.0
+    if bw < 0:
+        bx += bw; bw = -bw
+    if bh < 0:
+        by += bh; bh = -bh
+    try:
+        pv = [float(v) for v in a.get('position', '0 0').replace(',', ' ').split()]
+        px, py = (pv[0], pv[1]) if len(pv) >= 2 else (0.0, 0.0)
+    except Exception:
+        px = py = 0.0
+    try:
+        av = [float(v) for v in a.get('anchorPoint', '0.5 0.5').replace(',', ' ').split()]
+        ax, ay = (av[0], av[1]) if len(av) >= 2 else (0.5, 0.5)
+    except Exception:
+        ax = ay = 0.5
+    sx, sy, rz, rx, ry = _c2_parse_transform(el)
+    tx0 = _c2_f(a.get('transform.translation.x', '0'), 0.0)
+    ty0 = _c2_f(a.get('transform.translation.y', '0'), 0.0)
+    tz0 = _c2_f(a.get('transform.translation.z', '0'), 0.0)
+    fill = _c2_parse_color(a.get('backgroundColor'))
+    fill_a = 1.0
+    shape_path = None
+    shape_bbox = None
+    shape_stroke = None
+    shape_lw = 0.0
+    if etype == 'CAShapeLayer':
+        _fc = a.get('fillColor')
+        if _fc:
+            _cf = _c2_parse_color(_fc)
+            if _cf:
+                fill = _cf
+        _sc = a.get('strokeColor')
+        if _sc:
+            shape_stroke = _c2_parse_color(_sc)
+            # strokeColor 属性的 opacity 可另带 opacity 属性
+            _sop = a.get('strokeOpacity')
+            if shape_stroke and _sop:
+                shape_stroke = (shape_stroke[0], shape_stroke[1], shape_stroke[2], int(round(_c2_f(_sop, 1.0) * 255)))
+        shape_lw = _c2_f(a.get('lineWidth', '0'), 0.0)
+        _pa = a.get('path')
+        if _pa:
+            shape_path, shape_bbox = _c2_parse_path_data(_pa)
+    text = None
+    text_color = None
+    font_size = 0.0
+    font_name = ''
+    src = None
+    gradient = None
+    contents_mul = None
+    is_liquid = (a.get('caplayKind') == 'liquidGlass')
+    video = None
+    if etype == 'CATextLayer':
+        for ch in el:
+            ct = _c2_tag(ch)
+            if ct == 'string':
+                text = ch.attrib.get('value', '')
+            elif ct == 'font':
+                font_name = ch.attrib.get('value', '') or ch.attrib.get('name', '')
+        text_color = _c2_parse_color(a.get('foregroundColor')) or _c2_parse_color(a.get('textColor'))
+        font_size = _c2_f(a.get('fontSize', '0'), 0.0)
+    elif etype == 'CAGradientLayer':
+        gcols = []
+        gtype = 'axial'
+        for ch in el:
+            ct = _c2_tag(ch)
+            if ct == 'colors':
+                for cc in ch:
+                    if _c2_tag(cc) in ('CGColor', 'NSColor'):
+                        c = _c2_parse_color(cc.attrib.get('value', ''), default_a=int(round(_c2_f(cc.attrib.get('opacity', '1'), 1.0) * 255)))
+                        if c:
+                            gcols.append(c)
+            elif ct == 'type':
+                gtype = ch.attrib.get('value', 'axial')
+        def _gp(k, dflt):
+            try:
+                p = [float(v) for v in a.get(k, dflt).replace(',', ' ').split()]
+                return (p[0], p[1]) if len(p) >= 2 else tuple(float(x) for x in dflt.split())
+            except Exception:
+                return tuple(float(x) for x in dflt.split())
+        gradient = dict(type=gtype, colors=gcols,
+                        start_point=_gp('startPoint', '0.5 0'), end_point=_gp('endPoint', '0.5 1'))
+        if a.get('startPoint') is None:
+            gradient['start_point'] = (0.5, 0.0)
+        if a.get('endPoint') is None:
+            gradient['end_point'] = (0.5, 1.0)
+
+    for ch in el:
+        ct = _c2_tag(ch)
+        if ct == 'contents':
+            if ch.attrib.get('src'):
+                src = ch.attrib.get('src')
+            else:
+                for g in ch:
+                    if _c2_tag(g) == 'CGImage':
+                        src = g.attrib.get('src')
+        elif ct == 'backgroundColor' and etype != 'CAShapeLayer':
+            op = _c2_f(ch.attrib.get('opacity', '1'), 1.0)
+            fill_a = max(0.0, min(1.0, op))
+            if ch.attrib.get('value'):
+                c = _c2_parse_color(ch.attrib['value'])
+                if c:
+                    fill = (c[0], c[1], c[2], int(round(fill_a * 255)))
+                else:
+                    fill = None
+            elif op <= 0.001:
+                fill = None
+        elif ct == 'contentsMultiplyColor':
+            # v1.3.23: CALayer.contentsMultiplyColor — 只作用于图层图片内容（不是 backgroundColor）。
+            # Nugget 模板用 value="1 1 1" + opacity<1 把 Snoopy 的亮蓝/亮黄背景压暗成深蓝/暖黄。
+            try:
+                _mv = [float(v) for v in ch.attrib.get('value', '1 1 1').replace(',', ' ').split()]
+                if len(_mv) >= 3:
+                    _mo = max(0.0, min(1.0, _c2_f(ch.attrib.get('opacity', '1'), 1.0)))
+                    contents_mul = (_mv[0], _mv[1], _mv[2], _mo)
+            except Exception:
+                contents_mul = None
+        elif ct == 'borderColor':
+            c = _c2_parse_color(ch.attrib.get('value', ''))
+            if c:
+                a_border = c
+        elif ct == 'string' and text is None:
+            text = ch.attrib.get('value', '')
+
+    corner = _c2_f(a.get('cornerRadius', '0'), 0.0)
+    border_w = _c2_f(a.get('borderWidth', '0'), 0.0)
+    border_col = _c2_parse_color(a.get('borderColor'))
+    if etype == 'CAShapeLayer' and shape_stroke is not None:
+        border_col = shape_stroke
+        if shape_lw > 0:
+            border_w = shape_lw
+    if border_col is None:
+        for ch in el:
+            if _c2_tag(ch) == 'borderColor':
+                border_col = _c2_parse_color(ch.attrib.get('value', ''))
+                if border_col:
+                    break
+            elif etype == 'CAShapeLayer' and _c2_tag(ch) == 'strokeColor':
+                border_col = _c2_parse_color(ch.attrib.get('value', ''))
+                if border_col:
+                    break
+            elif etype == 'CAShapeLayer' and _c2_tag(ch) == 'fillColor':
+                _cf2 = _c2_parse_color(ch.attrib.get('value', ''))
+                _fop = _c2_f(ch.attrib.get('opacity', '1'), 1.0)
+                if _fop <= 0.001:
+                    fill = None
+                elif _cf2:
+                    fill = (_cf2[0], _cf2[1], _cf2[2], int(round(_cf2[3] * max(0.0, min(1.0, _fop)))))
+    # 子元素 fillColor 也可能以 opacity=0 覆盖属性 fillColor
+    _has_fc_child = False
+    if etype == 'CAShapeLayer':
+        for ch in el:
+            if _c2_tag(ch) == 'fillColor':
+                _has_fc_child = True
+                _fop2 = _c2_f(ch.attrib.get('opacity', '1'), 1.0)
+                if _fop2 <= 0.001:
+                    fill = None
+                elif ch.attrib.get('value'):
+                    _cf3 = _c2_parse_color(ch.attrib.get('value', ''))
+                    if _cf3:
+                        fill = (_cf3[0], _cf3[1], _cf3[2], int(round(_cf3[3] * max(0.0, min(1.0, _fop2)))))
+        # v1.3.25: CoreAnimation CAShapeLayer 未指定 fillColor 时默认填充不透明黑色。
+        # Lil_Uzi 的 void 层就是无 fillColor 的模糊黑色矩形（锁屏移到屏外、解锁/睡眠时压暗画面），
+        # 之前当成透明纹理丢掉，导致睡眠态没变化、且每帧白算一次大图高斯模糊。
+        if (not _has_fc_child and not a.get('fillColor') and a.get('backgroundColor') is None
+                and shape_path):
+            fill = (0, 0, 0, 255)
+    if etype == 'CAShapeLayer' and shape_path and shape_bbox:
+        # v1.3.21: 矢量路径可能出现 bounds 之外；把 bounds 扩到并集并同步调整 anchorPoint，保持原参考点不变
+        _x0, _y0, _x1, _y1 = shape_bbox
+        _ubx, _uby = min(bx, _x0), min(by, _y0)
+        _ubw, _ubh = max(bx + bw, _x1) - _ubx, max(by + bh, _y1) - _uby
+        if _ubw < 1e-3: _ubw = 1e-3
+        if _ubh < 1e-3: _ubh = 1e-3
+        if abs(_ubx - bx) > 1e-6 or abs(_uby - by) > 1e-6 or abs(_ubw - bw) > 1e-6 or abs(_ubh - bh) > 1e-6:
+            _refx, _refy = bx + ax * bw, by + ay * bh
+            ax = (_refx - _ubx) / _ubw
+            ay = (_refy - _uby) / _ubh
+            bx, by, bw, bh = _ubx, _uby, _ubw, _ubh
+        # 路径转成相对最终 bounds 坐标，供纹理栅格化
+        shape_path = _c2_path_shift(shape_path, bx, by)
+
+    # 滤镜 / 混合
+    filters = _c2_parse_filters(el)
+    blend = None
+    for ch in el:
+        if _c2_tag(ch) == 'compositingFilter':
+            blend = ch.attrib.get('filter') or None
+            filters = [f for f in filters if f.get('type') != 'displacementMap']
+            break
+    if is_liquid:
+        filters = [f for f in filters if f.get('type') != 'displacementMap']
+
+    # 视频图层
+    if a.get('caplayKind') == 'video':
+        fc = int(round(_c2_f(a.get('caplayFrameCount', '0'), 0.0)))
+        fps = _c2_f(a.get('caplayFPS', '30'), 30.0) or 30.0
+        dur = _c2_f(a.get('caplayDuration', '0'), 0.0)
+        if dur <= 0 and fc > 0:
+            dur = fc / fps
+        prefix_f = a.get('caplayFramePrefix', '')
+        ext = a.get('caplayFrameExtension', '.jpg') or '.jpg'
+        if not ext.startswith('.'):
+            ext = '.' + ext
+        frames = []
+        if fc > 0 and prefix_f:
+            _ab = (ctx.get('base') or '').rstrip('/')
+            frames = [(_ab + '/' if _ab else '') + 'assets/%s%d%s' % (prefix_f, i, ext) for i in range(fc)]
+        if src and not frames:
+            frames = [src]
+        sync_mode = {}
+        raw_sync = a.get('caplaySyncStateFrameMode', '')
+        if raw_sync:
+            try:
+                import json as _json
+                sync_mode = _json.loads(raw_sync)
+            except Exception:
+                sync_mode = {}
+        video = dict(frames=frames, fps=fps, duration=max(0.001, dur),
+                     auto_rev=_c2_bool(a.get('caplayAutoReverses', '0')),
+                     sync=_c2_bool(a.get('caplaySyncWWithState', '0')),
+                     sync_mode=sync_mode, fps_override=fps)
+        if frames:
+            src = src or frames[0]
+
+    anims = _c2_parse_anims(el)
+    # 连续动画里带 CGImage 的 contents 动画（视频）补充帧列表
+    if video is None:
+        for an in anims:
+            if an.get('kp') == 'contents' and an.get('vals') and all(isinstance(v, str) for v in an['vals']):
+                _ab2 = (ctx.get('base') or '').rstrip('/')
+                frames = [(_ab2 + '/' + v.lstrip('/') if (_ab2 and not v.startswith(_ab2 + '/')) else v) for v in an['vals'] if v]
+                if len(frames) > 1:
+                    video = dict(frames=frames, fps=len(frames) / max(0.001, an['duration']),
+                                 duration=max(0.001, an['duration']),
+                                 auto_rev=an.get('auto', False), sync=False, sync_mode={})
+                    src = src or frames[0]
+                break
+    # 视频帧关键帧不参与几何动画
+    anims = [an for an in anims if not (an.get('kp') == 'contents' and an.get('vals') and all(isinstance(v, str) for v in an['vals']))]
+
+    # 液膜玻璃：解析子层里的 SDF 圆角与高度，不再递归当普通图层
+    liquid = None
+    if is_liquid or any(_c2_tag(ch) == 'sublayers' and any(_c2_tag(x) in ('CASDFLayer', 'CASDFElementLayer') for x in ch) for ch in el):
+        eff_h = 40.0
+        sdf_radius = corner
+        for sub in el.iter():
+            st = _c2_tag(sub)
+            if st == 'effect' and sub.attrib.get('type', '').startswith('CASDFGlass'):
+                eff_h = _c2_f(sub.attrib.get('height', '40'), 40.0)
+            elif st == 'CASDFElementLayer':
+                sdf_radius = _c2_f(sub.attrib.get('cornerRadius', str(corner)), corner)
+        liquid = dict(height=eff_h, radius=sdf_radius, corner_curve=a.get('cornerCurve', 'circular'))
+        is_liquid = True
+
+    emitter = _c2_parse_emitter(el) if etype == 'CAEmitterLayer' else None
+    if emitter:
+        for _cell in emitter.get('cells', []):
+            _cs = _cell.get('src')
+            if _cs and not _cs.startswith('assets/') and '://' in _cs:
+                _cell['asset'] = _cs
+            elif _cs:
+                _cell['asset'] = ctx['base'] + '/' + _cs.lstrip('/')
+
+    rep_color = _c2_parse_color(a.get('instanceColor'))
+    if etype == 'CAReplicatorLayer':
+        _ic_op = 1.0
+        for _ch in el:
+            if _c2_tag(_ch) == 'instanceColor':
+                _icv = _c2_parse_color(_ch.attrib.get('value', ''))
+                _ic_op = _c2_f(_ch.attrib.get('opacity', '1'), 1.0)
+                if _icv:
+                    rep_color = (_icv[0], _icv[1], _icv[2], int(round(_icv[3] * max(0.0, min(1.0, _ic_op)))))
+                elif _ic_op <= 0.001:
+                    rep_color = (0, 0, 0, 0)
+                break
+    try:
+        zpos = _c2_f(a.get('zPosition', '0'), 0.0)
+    except Exception:
+        zpos = 0.0
+    node = dict(
+        uid=ctx['uid'], sid=sid, raw_id=sid_raw, name=name, type=etype, view=view,
+        bx=bx, by=by, bw=max(1e-3, bw), bh=max(1e-3, bh), px=px, py=py, ax=ax, ay=ay,
+        zpos=zpos, opacity=_c2_f(a.get('opacity', '1'), 1.0),
+        hidden=_c2_bool(a.get('hidden', '0')),
+        gf=_c2_bool(a.get('geometryFlipped', '0')),
+        masks=_c2_bool(a.get('masksToBounds', '0')),
+        corner=corner, border_w=border_w, border_col=border_col,
+        sx=sx, sy=sy, rz=rz, rx=rx, ry=ry, tx=tx0, ty=ty0, tz=tz0,
+        fill=fill, fill_base=fill, fill_a=fill_a,
+        contents_mul=contents_mul,
+        src=src, asset=(ctx['base'] + '/' + src.lstrip('/')) if src else None,
+        text=text, text_color=text_color, font_size=font_size, font_name=font_name, text_align=a.get('alignmentMode', 'left'),
+        wrapped=_c2_bool(a.get('wrapped', '0')),
+        gradient=gradient, filters=filters, blend=blend,
+        shape_path=shape_path, shape_bbox=shape_bbox,
+        anims=anims, emitter=emitter, liquid=liquid, video=video,
+        speed=_c2_f(a.get('speed', '1'), 1.0), time_offset=_c2_f(a.get('timeOffset', '0'), 0.0),
+        begin_time=_c2_f(a.get('beginTime', '0'), 0.0), speed_max=1.0,
+        repeat=(a.get('contentsScaling', '').strip().lower() == 'repeat'),
+        rep=(dict(count=max(1, min(64, int(round(_c2_f(a.get('instanceCount', '1'), 1.0))))),
+                  delay=_c2_f(a.get('instanceDelay', '0'), 0.0),
+                  color=rep_color,
+                  transform=a.get('instanceTransform', ''),
+                  tx=_c2_parse_translate(a.get('instanceTransform', ''))[0],
+                  ty=_c2_parse_translate(a.get('instanceTransform', ''))[1],
+                  tz=_c2_parse_translate(a.get('instanceTransform', ''))[2],
+                  sx=_c2_parse_scale_transform(a.get('instanceTransform', ''))[0],
+                  sy=_c2_parse_scale_transform(a.get('instanceTransform', ''))[1],
+                  rz=_c2_parse_scale_transform(a.get('instanceTransform', ''))[2],
+                  rx=_c2_parse_scale_transform(a.get('instanceTransform', ''))[3],
+                  ry=_c2_parse_scale_transform(a.get('instanceTransform', ''))[4])
+             if etype == 'CAReplicatorLayer' else None),
+        children=[])
+    ctx['uid'] += 1
+    # 解析子层
+    if not is_liquid and etype != 'CAEmitterLayer':
+        for ch in el:
+            if _c2_tag(ch) != 'sublayers':
+                continue
+            for sub in ch:
+                st = _c2_tag(sub)
+                if not _c2_is_layer_tag(st):
+                    continue
+                child_view = view
+                if ctx.get('combined') and parent is None:
+                    low = (sub.attrib.get('name', '') + ' ' + sub.attrib.get('id', '')).lower()
+                    if 'background' in low:
+                        child_view = 'Background'
+                    elif 'foreground' in low:
+                        child_view = 'Foreground'
+                    elif 'floating' in low:
+                        child_view = 'Floating'
+                child = _c2_parse_node(sub, node, child_view, prefix, ctx)
+                if child is not None:
+                    node['children'].append(child)
+    # v1.3.25: 解析 CALayer 的 <mask> 子层（Lil_Uzi 的 BlurContainer、SeaGlass 等包使用）。
+    # mask 以自身 alpha 通道决定父层及其子树哪些区域可见；作为 mask 节点挂到父节点上，
+    # 渲染时按链上祖先的 mask 对叶子块做 alpha 裁切。
+    if not is_liquid and etype != 'CAEmitterLayer':
+        for ch in el:
+            if _c2_tag(ch) != 'mask':
+                continue
+            _mtag = ch.tag
+            try:
+                # <mask type="CAShapeLayer" fillColor=... path=...> 必须按 CAShapeLayer 解析，
+                # 否则 MOJOCARROT 等形状蒙版会被当成无填充的 CALayer，整层被裁没。
+                _mtype = ch.attrib.get('type') or 'CALayer'
+                if not _c2_is_layer_tag(_mtype):
+                    _mtype = 'CALayer'
+                ch.tag = _mtype
+                _mn = _c2_parse_node(ch, node, view, prefix, ctx)
+            except Exception:
+                _mn = None
+            finally:
+                ch.tag = _mtag
+            if _mn is not None:
+                _mn['is_mask'] = True
+                node['mask'] = _mn
+            break
+    return node
+
+
+def _c2_parse_states(root, prefix, prefer_dark=False, ctx=None, node_map=None, view=''):
+    states = {}
+    _inline_map = ctx.setdefault('inline_map', {}) if ctx is not None else {}
+    _extra_nodes = ctx.setdefault('extra_nodes', []) if ctx is not None else None
+    for el in root.iter():
+        if _c2_tag(el) != 'LKState':
+            continue
+        name = el.attrib.get('name', '')
+        if not name:
+            continue
+        d = states.setdefault(name, {})
+        for sv in el.iter():
+            if _c2_tag(sv) != 'LKStateSetValue':
+                continue
+            tid = prefix + ':' + sv.attrib.get('targetId', '')
+            kp = sv.attrib.get('keyPath', '')
+            if not kp:
+                continue
+            # v1.3.27: 状态里的 sublayers 数组（NSArray of CALayer object / 内联 CALayer）。
+            # 很多 iPad 景深/悬浮包（如 catvolleyball-lite）用它给子层重新排序、换用另一套几何，
+            # 之前直接丢弃会导致球网等子层留在默认坐标、层级错误甚至完全看不见。
+            if kp == 'sublayers':
+                _arr = None
+                for v in sv:
+                    if _c2_tag(v) == 'value' and v.attrib.get('type') == 'NSArray':
+                        _arr = v
+                        break
+                if _arr is not None:
+                    _lst = []
+                    _owner_node = (node_map or {}).get(sv.attrib.get('targetId', ''))
+                    _iview = (_owner_node.get('view') if _owner_node is not None else view) or view
+                    for _item in _arr:
+                        if not _c2_is_layer_tag(_c2_tag(_item)):
+                            continue
+                        _obj = _item.attrib.get('object')
+                        if _obj:
+                            _rn = ((node_map or {}).get(_obj) or _inline_map.get(_obj))
+                            if _rn is None:
+                                _alt = '#' + _obj.lstrip('#')
+                                _rn = ((node_map or {}).get(_alt) or _inline_map.get(_alt))
+                            if _rn is not None:
+                                _lst.append(_rn)
+                            continue
+                        if ctx is None:
+                            continue
+                        _rn = _c2_parse_node(_item, None, _iview, prefix, ctx)
+                        if _rn is not None:
+                            _rn['_inline_state_layer'] = True
+                            _lst.append(_rn)
+                            if _extra_nodes is not None:
+                                _extra_nodes.append(_rn)
+                            if not str(_rn.get('raw_id', '')).startswith('__anon_'):
+                                _inline_map[_rn['raw_id']] = _rn
+                    kv = d.setdefault(tid, {})
+                    kv['sublayers'] = _lst
+                    continue
+            # v1.3.21: 部分包（HarmonyOSEmoji/SolarSystem/Lofi/NintendoSwitch 等）先写一组
+            # 过渡起始值，再写 final=false 的真实落位值（XML 顺序靠后）。按文档顺序后写覆盖先写。
+            has_v, val = _c2_parse_state_value(sv)
+            if not has_v:
+                continue
+            kv = d.setdefault(tid, {})
+            if kp == 'position' and isinstance(val, tuple):
+                kv['position'] = val
+                kv['position.x'], kv['position.y'] = val
+            elif kp == 'anchorPoint' and isinstance(val, tuple):
+                kv['anchorPoint.x'], kv['anchorPoint.y'] = val
+            elif kp == 'backgroundColor' and isinstance(val, tuple):
+                kv['backgroundColor'] = val
+            elif kp == 'compositingFilter':
+                kv[kp] = val if isinstance(val, str) else None
+            elif val is not None:
+                kv[kp] = val
+    # v1.3.16: 兼容 PosterKit 的多变体状态名（Locked Light / Unlock Dark / Lock PortraitUp Light / Home ...）
+    def _canon_state(nm):
+        low = nm.strip().lower()
+        if low.startswith('locked') or low.startswith('lock ') or low == 'lock':
+            return 'Locked'
+        if low.startswith('unlock') or low.startswith('home ') or low == 'home':
+            return 'Unlock'
+        if low.startswith('sleep'):
+            return 'Sleep'
+        return None
+    grouped = {}
+    for nm, d in states.items():
+        cn = _canon_state(nm)
+        if cn is None:
+            grouped.setdefault(nm, []).append((nm, d))
+        else:
+            grouped.setdefault(cn, []).append((nm, d))
+    canon = {}
+    for cn, items in grouped.items():
+        if len(items) == 1:
+            canon[cn] = items[0][1]
+            continue
+        # 变体优先级：浅色 > 竖屏 > 深色 > 其他；同优先级取靠前的
+        def _score(item):
+            nm = item[0].lower()
+            sc = 30
+            if 'light' in nm:
+                sc -= 2 if prefer_dark else 10
+            elif 'dark' in nm:
+                sc -= 10 if prefer_dark else 2
+            if 'portraitup' in nm:
+                sc -= 5
+            if 'landscape' in nm or 'portraitdown' in nm:
+                sc += 3
+            return sc
+        items2 = sorted(items, key=_score)
+        base_name, base_d = items2[0]
+        # v1.3.21: 多重变体状态（如 Locked Light / Locked Dark）是二选一的完整状态，
+        # 不能把 Dark 独有的覆盖值（如它把 LIGHT 容器移到屏外 x=585）合并进 Light，
+        # 否则两边值混在一起所有内容都会跑出屏幕（Cipher 空白）。
+        canon[cn] = base_d
+    return canon
+
+
+def _c2_parse_transitions(root, prefix):
+    out = []
+    for el in root.iter():
+        if _c2_tag(el) != 'LKStateTransition':
+            continue
+        elems = []
+        for sub in el.iter():
+            if _c2_tag(sub) != 'LKStateTransitionElement':
+                continue
+            tid = prefix + ':' + sub.attrib.get('targetId', '')
+            key = sub.attrib.get('key', '')
+            kp = sub.attrib.get('keyPath', '')
+            params = dict(DEFAULT_SPRING)
+            for a in sub.iter():
+                if _c2_tag(a) == 'animation':
+                    if a.attrib.get('keyPath'):
+                        kp = kp or a.attrib['keyPath']
+                    for k in ('damping', 'mass', 'stiffness', 'velocity', 'duration'):
+                        if k in a.attrib:
+                            try:
+                                params[k] = float(a.attrib[k])
+                            except Exception:
+                                pass
+                    break
+            elems.append(dict(targetId=tid, key=key, keyPath=kp, params=params))
+        out.append(dict(fromState=el.attrib.get('fromState', ''), toState=el.attrib.get('toState', ''), elements=elems))
+    return out
+
+def _c2_parse_parallax_groups(root):
+    """解析 style/wallpaperParallaxGroups：position.x/y 在静止（陀螺仪中值）时按映射区间中点取值。"""
+    out = {}
+    for el in root.iter():
+        if _c2_tag(el) != 'wallpaperParallaxGroups':
+            continue
+        for dct in el:
+            if _c2_tag(dct) != 'NSDictionary':
+                continue
+            kv = {}
+            for ch in dct:
+                kv[_c2_tag(ch)] = ch.attrib.get('value', '')
+            lname = kv.get('layerName', '')
+            kp = kv.get('keyPath', '')
+            if not lname or kp not in ('position.x', 'position.y', 'transform.translation.x', 'transform.translation.y'):
+                continue
+            try:
+                mn = float(kv.get('mapMinTo', ''))
+                mx = float(kv.get('mapMaxTo', ''))
+            except Exception:
+                continue
+            out.setdefault(lname, {})[kp] = 0.5 * (mn + mx)
+    return out
+
+def _c2_parse_property_groups(root, prefix, nodes_by_name):
+    """解析 style/wallpaperPropertyGroups：v_lock / v_home / v_sleep -> 三态覆盖值。"""
+    prop = {}
+    for el in root.iter():
+        if _c2_tag(el) != 'wallpaperPropertyGroups':
+            continue
+        for dct in el:
+            if _c2_tag(dct) != 'NSDictionary':
+                continue
+            kv = {}
+            for ch in dct:
+                kv[_c2_tag(ch)] = ch.attrib.get('value', '')
+            view = kv.get('view', '')
+            lname = kv.get('layerName', '')
+            kp = kv.get('keyPath', '')
+            if not lname or not kp:
+                continue
+            cand = nodes_by_name.get((view, lname)) or nodes_by_name.get(('*', lname))
+            if not cand:
+                continue
+            sid = prefix + ':' + cand
+            for stname, kfield in (('Locked', 'v_lock'), ('Unlock', 'v_home'), ('Sleep', 'v_sleep')):
+                raw = kv.get(kfield)
+                if raw is None or raw == '' or raw == 'null':
+                    continue
+                val = None
+                try:
+                    val = float(raw)
+                except Exception:
+                    col = _c2_parse_color(raw)
+                    if col:
+                        val = col
+                if val is None:
+                    continue
+                prop.setdefault(stname, {}).setdefault(sid, {})[kp] = val
+                if kp == 'position':
+                    pass
+    return prop
+
+
+def _c2_loads_xml(s):
+    """宽容解析 CAML XML：部分包在 </caml> 后附加未闭合的 `<!-- 作者署名` 注释（如 Waves_Bundle_Gyro），
+    标准 XML 解析器会报 unclosed token；这里先按原样解析，失败时剥离未闭合/完整注释与根元素之后的杂质再试。"""
+    s = (s or '').lstrip('\ufeff \t\r\n')
+    try:
+        return ET.fromstring(s)
+    except ET.ParseError as _e0:
+        t = re.sub(r'<!--.*?-->', '', s, flags=re.S)
+        _k = t.find('<!--')
+        if _k >= 0:
+            t = t[:_k]
+        # 根元素结束后若还有残留文本（署名/换行/空白），截到最后一个闭合标签
+        _close = t.rfind('>')
+        if _close >= 0:
+            t = t[:_close + 1]
+        try:
+            return ET.fromstring(t.strip())
+        except Exception:
+            # 再退一步：截取 </caml> 为止
+            _m = re.search(r'</caml\s*>', t)
+            if _m:
+                return ET.fromstring(t[:_m.end()])
+            raise _e0
+
+
+def _c2_parse_doc(s, base, prefix, doc_type, prefer_dark=False):
+    """解析一个 main.caml；返回 roots/states/transitions/bgcol/root_bounds/nodes。"""
+    root = _c2_loads_xml(s)
+    ctx = dict(uid=0, anon=0, base=base, combined=(doc_type == 'Combined'))
+    tops = [ch for ch in root if _c2_is_layer_tag(_c2_tag(ch))]
+    if not tops:
+        one = next((ch for ch in root.iter() if _c2_is_layer_tag(_c2_tag(ch))), None)
+        if one is not None:
+            tops = [one]
+    roots = []
+    for t in tops:
+        node = _c2_parse_node(t, None, 'Background' if doc_type == 'Combined' else doc_type, prefix, ctx)
+        if node is not None:
+            roots.append(node)
+    # 先收集初始树节点，供状态里 sublayers 数组的 object 引用定位；再解析状态（可能解析内联新图层）
+    all_nodes = []
+    def _walk(n):
+        all_nodes.append(n)
+        for ch in n.get('children', []):
+            _walk(ch)
+    for r in roots:
+        _walk(r)
+    _raw_map = {n.get('raw_id', ''): n for n in all_nodes if n.get('raw_id')}
+    states = _c2_parse_states(root, prefix, prefer_dark=prefer_dark, ctx=ctx, node_map=_raw_map,
+                              view=('Background' if doc_type == 'Combined' else doc_type))
+    _seen_ids = set(id(n) for n in all_nodes)
+    def _walk_extra(n):
+        if id(n) in _seen_ids:
+            return
+        _seen_ids.add(id(n)); all_nodes.append(n)
+        for ch in n.get('children', []):
+            _walk_extra(ch)
+    for _en in ctx.get('extra_nodes', []):
+        _walk_extra(_en)
+    transitions = _c2_parse_transitions(root, prefix)
+    by_name = {}
+    for n in all_nodes:
+        nm = n.get('name', '')
+        if not nm:
+            continue
+        vw = n.get('view', '')
+        by_name[(vw, nm)] = n['raw_id']
+        by_name.setdefault(('*', nm), n['raw_id'])
+    # 带陀螺仪视差的图层：静止时由系统按映射中值驱动 position.x/y（如 Arch_3D 的四个切片）
+    par = _c2_parse_parallax_groups(root)
+    if par:
+        for n in all_nodes:
+            pd = par.get(n.get('name', ''))
+            if not pd:
+                continue
+            if 'position.x' in pd:
+                n['px'] = pd['position.x']
+            if 'position.y' in pd:
+                n['py'] = pd['position.y']
+    prop = _c2_parse_property_groups(root, prefix, by_name)
+    for stname, pd in prop.items():
+        sd = states.setdefault(stname, {})
+        for sid, kv in pd.items():
+            sd.setdefault(sid, {}).update(kv)
+    bgcol = None
+    root_bounds = None
+    for r in roots:
+        _rf = r.get('fill')
+        if bgcol is None and _rf and len(_rf) >= 4 and _rf[3] > 8:
+            bgcol = tuple(_rf[:3])
+        if root_bounds is None and r['bw'] > 2 and r['bh'] > 2:
+            root_bounds = (r['bw'], r['bh'])
+    _has_state_sublayers = any(
+        isinstance(_kv, dict) and 'sublayers' in _kv
+        for _sd in states.values() for _kv in _sd.values())
+    return dict(roots=roots, states=states, transitions=transitions, bgcol=bgcol,
+                root_bounds=root_bounds, nodes=all_nodes, has_state_sublayers=_has_state_sublayers)
+
+
+# ---------------------------------------------------------------- 4x4 矩阵（行主序，列向量）
+def _c2_m4_id():
+    return (1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_mul(a, b):
+    out = [0.0] * 16
+    for r in range(4):
+        r4 = r * 4
+        a0, a1, a2, a3 = a[r4], a[r4 + 1], a[r4 + 2], a[r4 + 3]
+        for c in range(4):
+            out[r4 + c] = a0 * b[c] + a1 * b[4 + c] + a2 * b[8 + c] + a3 * b[12 + c]
+    return tuple(out)
+
+def _c2_m4_t(x, y, z=0.0):
+    return (1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_s(sx, sy, sz=1.0):
+    return (sx, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, sz, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_rz(a):
+    c, s = math.cos(a), math.sin(a)
+    return (c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_rx(a):
+    c, s = math.cos(a), math.sin(a)
+    return (1.0, 0.0, 0.0, 0.0, 0.0, c, -s, 0.0, 0.0, s, c, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_ry(a):
+    c, s = math.cos(a), math.sin(a)
+    return (c, 0.0, s, 0.0, 0.0, 1.0, 0.0, 0.0, -s, 0.0, c, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+def _c2_m4_apply(m, x, y, z=0.0):
+    return (m[0] * x + m[1] * y + m[2] * z + m[3],
+            m[4] * x + m[5] * y + m[6] * z + m[7],
+            m[8] * x + m[9] * y + m[10] * z + m[11],
+            m[12] * x + m[13] * y + m[14] * z + m[15])
+
+def _c2_transform_matrix(sx, sy, rz, rx, ry):
+    m = _c2_m4_id()
+    # 与 CoreAnimation / CAPlayground 一致（y-up 世界）：矩阵 Rz·Ry·Rx·S，先缩放后 Rx→Ry→Rz
+    if abs(rz) > 1e-12:
+        m = _c2_m4_mul(m, _c2_m4_rz(rz))
+    if abs(ry) > 1e-12:
+        m = _c2_m4_mul(m, _c2_m4_ry(ry))
+    if abs(rx) > 1e-12:
+        m = _c2_m4_mul(m, _c2_m4_rx(rx))
+    if abs(sx - 1.0) > 1e-12 or abs(sy - 1.0) > 1e-12:
+        m = _c2_m4_mul(m, _c2_m4_s(sx, sy, 1.0))
+    return m
+
+def _c2_parse_translate(tr):
+    tx = ty = tz = 0.0
+    m = re.search(r'translate(?:3d|X|Y|Z)?\s*\(', tr or '')
+    if m:
+        tail = (tr or '')[m.end():].split(')', 1)[0]
+        nums = []
+        for tok in tail.replace(',', ' ').split():
+            try:
+                nums.append(float(tok))
+            except Exception:
+                pass
+        fn = m.group(0)
+        if 'translateX' in fn and nums:
+            tx = nums[0]
+        elif 'translateY' in fn and nums:
+            ty = nums[0]
+        elif 'translateZ' in fn and nums:
+            tz = nums[0]
+        else:
+            if len(nums) >= 1:
+                tx = nums[0]
+            if len(nums) >= 2:
+                ty = nums[1]
+            if len(nums) >= 3:
+                tz = nums[2]
+    return tx, ty, tz
+
+def _c2_rep_matrix(rep):
+    T = _c2_m4_t(rep.get('tx', 0.0), rep.get('ty', 0.0), rep.get('tz', 0.0))
+    R = _c2_transform_matrix(rep.get('sx', 1.0), rep.get('sy', 1.0),
+                             rep.get('rz', 0.0), rep.get('rx', 0.0), rep.get('ry', 0.0))
+    return _c2_m4_mul(T, R)
+
+def _c2_color4(c, fallback=(0, 0, 0, 255)):
+    if c is None:
+        return fallback
+    if len(c) >= 4:
+        return (int(c[0]), int(c[1]), int(c[2]), int(c[3]))
+    if len(c) == 3:
+        return (int(c[0]), int(c[1]), int(c[2]), 255)
+    return fallback
+
+def _c2_parse_colormatrix(raw):
+    """解析 CAColorMatrix: 4x5 行主序 20 个浮点（matrix(...) / tuple / 空格字符串）。"""
+    if raw is None:
+        return None
+    if isinstance(raw, (tuple, list)):
+        try:
+            vals = [float(x) for x in raw]
+        except Exception:
+            return None
+    else:
+        s = str(raw)
+        m = re.search(r'matrix\s*\(([^)]*)\)', s)
+        inner = m.group(1) if m else s
+        vals = []
+        for tok in inner.replace(',', ' ').split():
+            try:
+                vals.append(float(tok))
+            except Exception:
+                pass
+    if len(vals) < 20:
+        return None
+    return tuple(vals[:20])
+
+
+def _c2_cm_is_identity(m):
+    if m is None:
+        return True
+    ident = (1.0, 0.0, 0.0, 0.0, 0.0,
+             0.0, 1.0, 0.0, 0.0, 0.0,
+             0.0, 0.0, 1.0, 0.0, 0.0,
+             0.0, 0.0, 0.0, 1.0, 0.0)
+    return all(abs(a - b) < 1e-6 for a, b in zip(m, ident))
+
+
+def _c2_cm_compose(outer, inner):
+    """返回 outer(inner(c))；两个 4x5 仿射颜色矩阵合成。"""
+    try:
+        o = outer; i = inner
+        out = [0.0] * 20
+        for r in range(4):
+            for c in range(4):
+                v = 0.0
+                for k in range(4):
+                    v += o[r * 5 + k] * i[k * 5 + c]
+                out[r * 5 + c] = v
+            b = o[r * 5 + 4]
+            for k in range(4):
+                b += o[r * 5 + k] * i[k * 5 + 4]
+            out[r * 5 + 4] = b
+        return tuple(out)
+    except Exception:
+        return outer
+
+
+def _c2_node_base_color_matrix(node):
+    """节点自身是否声明了 colorMatrix CAFilter（只认自身静态 filter；父层 filter 不在此处理）。"""
+    cached = node.get('_cm_base_cache')
+    if cached is not None:
+        return cached
+    has = False
+    mat = None
+    for f in (node.get('filters') or []):
+        typ = str(f.get('type', '') or f.get('filter', '')).lower()
+        if 'colormatrix' in typ:
+            has = True
+            mat = _c2_parse_colormatrix(f.get('inputColorMatrix'))
+            break
+    node['_cm_base_cache'] = (has, mat)
+    return has, mat
+
+
+_C2_PARAM_KEYS = ('px', 'py', 'bx', 'by', 'bw', 'bh', 'ax', 'ay', 'sx', 'sy', 'gf',
+                  'tx', 'ty', 'tz', 'rz', 'rx', 'ry', 'opacity', 'hidden', 'corner', 'border_w',
+                  'border_col', 'fill', 'blend', 'masks', 'zpos', 'gradient_colors', 'text',
+                  'text_color', 'crx', 'cry', 'color_matrix')
+
+
+def _c2_node_base_params(node):
+    # v1.3.31: 节点基础参数只算一次（原来每帧每节点都重建 dict，且重复调用 3 次 colorMatrix 解析）；
+    # 返回浅拷贝，调用方按状态/动画改写互不影响。
+    b = node.get('_base_params_cache')
+    if b is None:
+        _has_cm, _cm = _c2_node_base_color_matrix(node)
+        b = dict(
+            px=node['px'], py=node['py'], bx=node['bx'], by=node['by'], bw=node['bw'], bh=node['bh'],
+            ax=node['ax'], ay=node['ay'], sx=node['sx'], sy=node['sy'],
+            gf=bool(node.get('gf', False)),
+            tx=node.get('tx', 0.0), ty=node.get('ty', 0.0), tz=node.get('tz', 0.0),
+            rz=node['rz'], rx=node['rx'], ry=node['ry'], opacity=node['opacity'],
+            hidden=node['hidden'], corner=node['corner'], border_w=node['border_w'],
+            border_col=node.get('border_col'), fill=node.get('fill'), blend=node.get('blend'),
+            masks=node.get('masks', False), zpos=node.get('zpos', 0.0),
+            gradient_colors=(tuple(node['gradient']['colors']) if node.get('gradient') else None),
+            text=node.get('text'), text_color=node.get('text_color'), crx=0.0, cry=0.0,
+            color_matrix=(_cm if (_has_cm and not _c2_cm_is_identity(_cm)) else None))
+        try:
+            node['_base_params_cache'] = b
+        except Exception:
+            pass
+    return dict(b)
+
+
+def _c2_apply_state_params(p, node, states, state):
+    kv = (states.get(state) or {}).get(node['sid'])
+    if not kv:
+        return p
+    if 'position.x' in kv:
+        p['px'] = _c2_f(kv['position.x'], p['px'])
+    if 'position.y' in kv:
+        p['py'] = _c2_f(kv['position.y'], p['py'])
+    if 'position' in kv and isinstance(kv['position'], tuple) and len(kv['position']) >= 2:
+        p['px'], p['py'] = kv['position'][0], kv['position'][1]
+    if 'bounds.size.width' in kv:
+        p['bw'] = max(1e-3, _c2_f(kv['bounds.size.width'], p['bw']))
+    if 'bounds.size.height' in kv:
+        p['bh'] = max(1e-3, _c2_f(kv['bounds.size.height'], p['bh']))
+    if 'anchorPoint.x' in kv:
+        p['ax'] = _c2_f(kv['anchorPoint.x'], p['ax'])
+    if 'anchorPoint.y' in kv:
+        p['ay'] = _c2_f(kv['anchorPoint.y'], p['ay'])
+    if 'transform.scale.xy' in kv:
+        v = _c2_f(kv['transform.scale.xy'], 1.0); p['sx'] = p['sy'] = v
+    elif 'transform.scale' in kv:
+        v = _c2_f(kv['transform.scale'], 1.0); p['sx'] = p['sy'] = v
+    if 'transform.translation.x' in kv:
+        p['tx'] = _c2_f(kv['transform.translation.x'], p.get('tx', 0.0))
+    if 'transform.translation.y' in kv:
+        p['ty'] = _c2_f(kv['transform.translation.y'], p.get('ty', 0.0))
+    if 'transform.translation.z' in kv:
+        p['tz'] = _c2_f(kv['transform.translation.z'], p.get('tz', 0.0))
+    if 'transform.rotation.z' in kv:
+        p['rz'] = _c2_f(kv['transform.rotation.z'], p['rz'])
+    if 'transform.rotation.x' in kv:
+        p['rx'] = _c2_f(kv['transform.rotation.x'], p['rx'])
+    if 'transform.rotation.y' in kv:
+        p['ry'] = _c2_f(kv['transform.rotation.y'], p['ry'])
+    if 'opacity' in kv:
+        p['opacity'] = _c2_f(kv['opacity'], p['opacity'])
+    if 'hidden' in kv:
+        p['hidden'] = _c2_f(kv['hidden'], 0.0) > 0.5
+    if 'cornerRadius' in kv:
+        p['corner'] = _c2_f(kv['cornerRadius'], p['corner'])
+    if 'borderWidth' in kv:
+        p['border_w'] = _c2_f(kv['borderWidth'], p['border_w'])
+    if 'masksToBounds' in kv:
+        p['masks'] = _c2_f(kv['masksToBounds'], 0.0) > 0.5
+    if 'zPosition' in kv:
+        p['zpos'] = _c2_f(kv['zPosition'], p['zpos'])
+    if 'backgroundColor' in kv and isinstance(kv['backgroundColor'], tuple):
+        p['fill'] = _c2_color4(kv['backgroundColor'])
+    if 'compositingFilter' in kv:
+        p['blend'] = kv['compositingFilter'] or None
+    if 'colors' in kv and isinstance(kv['colors'], (tuple, list)):
+        try:
+            p['gradient_colors'] = tuple(_c2_color4(c) for c in kv['colors'])
+        except Exception:
+            pass
+    if 'contentsRect.origin.x' in kv:
+        p['crx'] = _c2_f(kv['contentsRect.origin.x'], p.get('crx', 0.0))
+    if 'contentsRect.origin.y' in kv:
+        p['cry'] = _c2_f(kv['contentsRect.origin.y'], p.get('cry', 0.0))
+    if 'string' in kv and isinstance(kv['string'], str):
+        p['text'] = kv['string']
+    if 'foregroundColor' in kv and isinstance(kv['foregroundColor'], tuple):
+        p['text_color'] = _c2_color4(kv['foregroundColor'])
+    # v1.3.23: PosterKit 状态驱动的 colorMatrix（Sleep 调暗/去饱和等）。
+    # 只有图层自身声明了 colorMatrix CAFilter 才生效；否则真机上该 keyPath 是 no-op，
+    # 不能把 Nugget 模板给根容器写的坏矩阵（B bias 0.928）硬套上去把画面染蓝。
+    if 'filters.colorMatrix.inputColorMatrix' in kv:
+        _has_cm, _ = _c2_node_base_color_matrix(node)
+        if _has_cm:
+            _cm = _c2_parse_colormatrix(kv.get('filters.colorMatrix.inputColorMatrix'))
+            if _cm is not None:
+                p['color_matrix'] = _cm
+    return p
+
+
+def _c2_apply_anim_val(p, keypath, val, node):
+    kp = keypath
+    if val is None:
+        return
+    if kp == 'position' and isinstance(val, tuple) and len(val) >= 2:
+        p['px'], p['py'] = val[0], val[1]
+    elif kp == 'position.x':
+        p['px'] = _c2_f(val, p['px'])
+    elif kp == 'position.y':
+        p['py'] = _c2_f(val, p['py'])
+    elif kp == 'bounds.size.width':
+        p['bw'] = max(1e-3, _c2_f(val, p['bw']))
+    elif kp == 'bounds.size.height':
+        p['bh'] = max(1e-3, _c2_f(val, p['bh']))
+    elif kp in ('transform.scale.xy', 'transform.scale'):
+        v = _c2_f(val, 1.0); p['sx'] = p['sy'] = v
+    elif kp == 'transform.translation.x':
+        p['tx'] = _c2_f(val, p.get('tx', 0.0))
+    elif kp == 'transform.translation.y':
+        p['ty'] = _c2_f(val, p.get('ty', 0.0))
+    elif kp == 'transform.translation.z':
+        p['tz'] = _c2_f(val, p.get('tz', 0.0))
+    elif kp == 'transform.rotation.z':
+        p['rz'] = _c2_f(val, p['rz'])
+    elif kp == 'transform.rotation.x':
+        p['rx'] = _c2_f(val, p['rx'])
+    elif kp == 'transform.rotation.y':
+        p['ry'] = _c2_f(val, p['ry'])
+    elif kp == 'opacity':
+        p['opacity'] = _c2_f(val, p['opacity'])
+    elif kp == 'hidden':
+        p['hidden'] = _c2_f(val, 0.0) > 0.5
+    elif kp == 'cornerRadius':
+        p['corner'] = _c2_f(val, p['corner'])
+    elif kp == 'borderWidth':
+        p['border_w'] = _c2_f(val, p['border_w'])
+    elif kp in ('backgroundColor',):
+        if isinstance(val, tuple):
+            p['fill'] = _c2_color4(val)
+    elif kp == 'colors' and isinstance(val, (tuple, list)):
+        try:
+            p['gradient_colors'] = tuple(_c2_color4(c) for c in val)
+        except Exception:
+            pass
+    elif kp == 'zPosition':
+        p['zpos'] = _c2_f(val, p['zpos'])
+    elif kp == 'contentsRect.origin.x':
+        p['crx'] = _c2_f(val, p.get('crx', 0.0))
+    elif kp == 'contentsRect.origin.y':
+        p['cry'] = _c2_f(val, p.get('cry', 0.0))
+    elif kp == 'string' and isinstance(val, str):
+        p['text'] = val
+    elif kp == 'filters.colorAdd.inputColor' and isinstance(val, tuple):
+        # v1.3.21: DVDcolor 这类用 CAFilter colorAdd.inputColor 动画做彩色循环
+        p['color_add'] = _c2_color4(val)
+
+
+def _c2_node_params_at(node, states, state, t, delay=0.0):
+    # v1.3.31: 没有关键帧动画的节点，参数只跟状态有关，按状态缓存，逐帧直接复用。
+    if not node.get('anims'):
+        _common = node.get('_state_common')
+        if _common is None:
+            _sid0 = node.get('sid')
+            _common = not any(_sid0 in sd for sd in states.values())
+            try:
+                node['_state_common'] = _common
+            except Exception:
+                pass
+        if _common:
+            # 任何状态下都没给这个节点写过键值：所有状态共用同一个参数对象（过渡里可直接 is 判定跳过）
+            _cp = node.get('_state_common_params')
+            if _cp is not None:
+                return _cp
+            _cp = _c2_apply_state_params(_c2_node_base_params(node), node, states, state)
+            try:
+                node['_state_common_params'] = _cp
+            except Exception:
+                pass
+            return _cp
+        _sc = node.get('_state_params_cache')
+        if _sc is not None:
+            _sp = _sc.get(state)
+            if _sp is not None:
+                return _sp
+        p = _c2_node_base_params(node)
+        p = _c2_apply_state_params(p, node, states, state)
+        if _sc is None:
+            _sc = {}
+            try:
+                node['_state_params_cache'] = _sc
+            except Exception:
+                _sc = None
+        if _sc is not None:
+            _sc[state] = p
+        return p
+    p = _c2_node_base_params(node)
+    p = _c2_apply_state_params(p, node, states, state)
+    if node.get('anims'):
+        tt = t - delay
+        for a in node['anims']:
+            kp = a.get('kp', '')
+            if kp == 'contents':
+                continue
+            begin = a.get('begin', 0.0) or 0.0
+            off = a.get('offset', 0.0) or 0.0
+            # v1.3.25: 按 CoreAnimation 语义处理 beginTime/timeOffset 与 fillMode。
+            # 之前有两处问题：1) 把 lt- off 又传给已自行减 offset 的 _eval_anim，offset 被减两次；
+            # 2) beginTime 未到时直接跳过（用基础值），但 fillMode="both" 的动画（Lil_Uzi 眼睑
+            # beginTime=2.58，初始应为睁开位置 -22.5）必须保持第一帧关键帧；否则眼睛半闭、
+            # 瞳孔被眼睑遮住。t=0 且 begin=0 的循环动画也应取第一关键帧而不是基础值。
+            active = tt - off - begin
+            vals = a.get('vals') or []
+            fill = str(a.get('fill', '') or '').lower()
+            try:
+                if active < 0.0:
+                    val = vals[0] if (('backward' in fill or 'both' in fill) and vals) else None
+                else:
+                    val = _eval_anim(a, tt)
+            except Exception:
+                continue
+            if val is not None:
+                _c2_apply_anim_val(p, kp, val, node)
+    return p
+
+
+def _c2_lerp_val(a, b, u):
+    if isinstance(a, tuple) and isinstance(b, tuple) and len(a) == len(b):
+        if a and isinstance(a[0], tuple):
+            return tuple(_c2_lerp_val(x, y, u) for x, y in zip(a, b))
+        return tuple(x + (y - x) * u for x, y in zip(a, b))
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return a + (b - a) * u
+    return b if u >= 0.5 else a
+
+_C2_KEY_TO_CA = {
+    'px': 'position.x', 'py': 'position.y', 'bw': 'bounds.size.width', 'bh': 'bounds.size.height',
+    'ax': 'anchorPoint.x', 'ay': 'anchorPoint.y', 'sx': 'transform.scale.xy', 'sy': 'transform.scale.xy',
+    'rz': 'transform.rotation.z', 'rx': 'transform.rotation.x', 'ry': 'transform.rotation.y',
+    'tx': 'transform.translation.x', 'ty': 'transform.translation.y', 'tz': 'transform.translation.z',
+    'opacity': 'opacity', 'corner': 'cornerRadius', 'border_w': 'borderWidth',
+    'zpos': 'zPosition', 'fill': 'backgroundColor', 'blend': 'compositingFilter',
+    'gradient_colors': 'colors', 'text': 'string', 'text_color': 'foregroundColor',
+}
+
+def _c2_node_timing(node, states, state):
+    """取图层在当前状态下的 CA 时间属性：speed / timeOffset / beginTime。"""
+    spd = node.get('speed', 1.0)
+    off = node.get('time_offset', 0.0)
+    bt = node.get('begin_time', 0.0)
+    kv = (states.get(state) or {}).get(node['sid'])
+    if kv:
+        if 'speed' in kv:
+            spd = _c2_f(kv['speed'], spd)
+        if 'timeOffset' in kv:
+            off = _c2_f(kv['timeOffset'], off)
+        if 'beginTime' in kv:
+            bt = _c2_f(kv['beginTime'], bt)
+    return spd, off, bt
+
+def _c2_chain_local_times(leaf, states, state, t):
+    """沿图层链传播 CA 本地时间：child = (parent - beginTime) * speed + timeOffset。"""
+    cur = float(t)
+    out = []
+    for e in leaf['chain']:
+        cur -= float(e.get('delay', 0.0) or 0.0)
+        spd, off, bt = _c2_node_timing(e['node'], states, state)
+        cur = (cur - bt) * spd + off
+        out.append(cur)
+    return out
+
+def _c2_chain_params(leaf, states, state, t, trans=None):
+    chain = leaf['chain']
+    out = []
+    if trans is None:
+        ts = _c2_chain_local_times(leaf, states, state, t)
+        for e, lt in zip(chain, ts):
+            out.append(_c2_node_params_at(e['node'], states, state, lt, 0.0))
+        return out
+    sA, sB, elapsed, pkg, gi = trans
+    tl = pkg.get('transitions') or []
+    trs = tl[gi] if 0 <= gi < len(tl) else []
+    tsA = _c2_chain_local_times(leaf, states, sA, t)
+    tsB = _c2_chain_local_times(leaf, states, sB, t)
+    for idx, e in enumerate(chain):
+        node = e['node']
+        pA = _c2_node_params_at(node, states, sA, tsA[idx], 0.0)
+        pB = _c2_node_params_at(node, states, sB, tsB[idx], 0.0)
+        if pA is pB:
+            out.append(pA)
+            continue
+        p = dict(pA)
+        p.pop('_local_m', None)
+        for k in _C2_PARAM_KEYS:
+            va, vb = pA.get(k), pB.get(k)
+            if va == vb:
+                continue
+            if k in ('gradient_colors', 'text', 'text_color', 'border_col', 'hidden', 'masks'):
+                ck = _C2_KEY_TO_CA.get(k, k)
+                params = _find_transition_params(trs, sA, sB, node['sid'], ck) or DEFAULT_SPRING
+                u = _spring_progress_at(elapsed, params)
+                if k == 'gradient_colors' and va is not None and vb is not None and len(va) == len(vb):
+                    p[k] = tuple(_c2_lerp_val(a, b, u) for a, b in zip(va, vb))
+                elif k == 'text_color':
+                    p[k] = _c2_lerp_val(va, vb, u)
+                else:
+                    p[k] = vb if u >= 0.5 else va
+                continue
+            ck = _C2_KEY_TO_CA.get(k, k)
+            params = _find_transition_params(trs, sA, sB, node['sid'], ck) or DEFAULT_SPRING
+            u = _spring_progress_at(elapsed, params)
+            p[k] = _c2_lerp_val(va, vb, u)
+        out.append(p)
+    return out
+
+def _c2_eval_world(leaf, params_list):
+    """根据参数链求每个节点的 bounds->screen 矩阵、叶子角点、裁剪框、透明度、3D 标记。"""
+    chain = leaf['chain']
+    super_m = _c2_m4_id()
+    clips = []
+    op = 1.0
+    b2s_leaf = None
+    is3d = False
+    zsum = 0.0
+    for i, e in enumerate(chain):
+        node = e['node']
+        p = params_list[i]
+        if p.get('hidden'):
+            op = 0.0
+        op *= max(0.0, _c2_f(p.get('opacity', 1.0), 1.0))
+        if abs(p.get('rx', 0.0)) > 1e-4 or abs(p.get('ry', 0.0)) > 1e-4:
+            is3d = True
+        ax, ay, bx, by, bw, bh = p['ax'], p['ay'], p['bx'], p['by'], p['bw'], p['bh']
+        # v1.3.31: 静态节点参数对象跨帧复用，本地矩阵（3 次 4×4 乘 + 变换矩阵）只需算一次。
+        local = p.get('_local_m')
+        if local is None:
+            local = _c2_m4_mul(_c2_m4_t(p['px'] + p.get('tx', 0.0), p['py'] + p.get('ty', 0.0), p.get('zpos', 0.0) + p.get('tz', 0.0)),
+                               _c2_m4_mul(_c2_transform_matrix(p['sx'], p['sy'], p['rz'], p['rx'], p['ry']),
+                                          _c2_m4_t(-(bx + ax * bw), -(by + ay * bh), 0.0)))
+            try:
+                p['_local_m'] = local
+            except Exception:
+                pass
+        b2s = _c2_m4_mul(super_m, local)
+        if p.get('masks'):
+            cpts = []
+            for (ux, uy) in ((bx, by), (bx + bw, by), (bx + bw, by + bh), (bx, by + bh)):
+                xx, yy, zz, ww = _c2_m4_apply(b2s, ux, uy, 0.0)
+                cpts.append((xx, yy))
+            clips.append(cpts)
+        if node.get('rep') and e.get('rep_i') is not None:
+            rep = node['rep']
+            _rc = rep.get('color')
+            if isinstance(_rc, (tuple, list)) and len(_rc) >= 4:
+                op *= max(0.0, min(1.0, float(_rc[3]) / 255.0))
+            ri = int(e['rep_i'])
+            if ri > 0:
+                M = _c2_rep_matrix(rep)
+                Mi = _c2_m4_id()
+                for _ in range(ri):
+                    Mi = _c2_m4_mul(Mi, M)
+                cx, cy = bx + ax * bw, by + ay * bh
+                inst = _c2_m4_mul(_c2_m4_t(cx, cy, 0.0),
+                                  _c2_m4_mul(Mi, _c2_m4_t(-cx, -cy, 0.0)))
+                b2s = _c2_m4_mul(b2s, inst)
+        if p.get('gf') and not (i == 0 and os.environ.get('WALLSIM_NO_ROOT_GF', '') == '1'):
+            F = (1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 2.0 * by + bh, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+            super_m = _c2_m4_mul(b2s, F)
+        else:
+            super_m = b2s
+        if i == len(chain) - 1:
+            b2s_leaf = b2s
+    p = params_list[-1]
+    bx, by, bw, bh = p['bx'], p['by'], p['bw'], p['bh']
+    if b2s_leaf is None:
+        b2s_leaf = _c2_m4_id()
+    cx, cy, cz, _cw = _c2_m4_apply(b2s_leaf, bx + bw * 0.5, by + bh * 0.5, 0.0)
+    corners_uv = [(bx, by + bh), (bx + bw, by + bh), (bx + bw, by), (bx, by)]  # TL TR BR BL
+    world_q = []
+    for (ux, uy) in corners_uv:
+        xx, yy, zz, _w = _c2_m4_apply(b2s_leaf, ux, uy, 0.0)
+        world_q.append((xx, yy, zz))
+    # 2D 压缩几何（无 3D 旋转时与旧版公式等价）
+    a, b = b2s_leaf[0], b2s_leaf[4]
+    c, d = b2s_leaf[1], b2s_leaf[5]
+    sw = math.hypot(a, b)
+    sh = math.hypot(c, d)
+    if sw < 1e-6 or sh < 1e-6:
+        sw = max(sw, 1e-6); sh = max(sh, 1e-6)
+    w2 = bw * sw
+    h2 = bh * sh
+    rot2 = math.atan2(b, a)
+    # geometryFlipped 会在矩阵里引入 y 轴反射；反射后的 atan2 角度与纯旋转符号相反，
+    # 不取反会让旋转图层（如 WWDC22 星星条）镜像错位。
+    if (a * d - b * c) < 0.0:
+        rot2 = -rot2
+    return dict(w=w2, h=h2, x=cx, y=cy, op=max(0.0, min(1.0, op)), rot=rot2,
+                quad=world_q, center=(cx, cy, cz), depth=cz, is3d=is3d,
+                clips=clips, params=p, b2s=b2s_leaf, matrix_chain=params_list)
+
+
+def _c2_leaf_info(leaf, pkg, gi, states, state, t, trans=None):
+    if leaf.get('_static') and not leaf.get('dyn_visual'):
+        _si = leaf.get('_static_info')
+        if _si is None:
+            _si = _c2_eval_world(leaf, _c2_chain_params(leaf, states, state, 0.0, None))
+            leaf['_static_info'] = _si
+        return _si
+    if leaf.get('emitter') or leaf.get('liquid'):
+        return _c2_eval_world(leaf, _c2_chain_params(leaf, states, state, t, trans))
+    params = _c2_chain_params(leaf, states, state, t, trans)
+    return _c2_eval_world(leaf, params)
+
+def _c2_chain_keys_3d(chain):
+    if not chain:
+        return False
+    return any(n[0].get('rx', 0.0) or n[0].get('ry', 0.0) for n in chain)
+
+def _c2_check_3d(node, states):
+    if abs(node.get('rx', 0.0)) > 1e-4 or abs(node.get('ry', 0.0)) > 1e-4:
+        return True
+    for sd in states.values():
+        kv = sd.get(node['sid'])
+        if kv and (abs(_c2_f(kv.get('transform.rotation.x', 0), 0)) > 1e-4 or abs(_c2_f(kv.get('transform.rotation.y', 0), 0)) > 1e-4):
+            return True
+    for a in node.get('anims', []):
+        if a.get('kp') in ('transform.rotation.x', 'transform.rotation.y') and any(abs(_c2_f(v, 0)) > 1e-4 for v in a.get('vals', []) if isinstance(v, (int, float))):
+            return True
+    return False
+
+def _c2_node_has_content(node):
+    if node.get('liquid') or node.get('emitter'):
+        return True
+    if node.get('asset') or node.get('src'):
+        return True
+    if node.get('gradient') is not None:
+        return True
+    if node.get('text') is not None:
+        return True
+    if node.get('shape_path'):
+        return True
+    if node.get('fill') is not None or node.get('border_w', 0) > 0:
+        return True
+    return False
+
+
+def _c2_make_leaf(node, chain, states):
+    # v1.3.21: 父容器上的 CAFilter（如 Waves_Bundle_Gyro 的 moon 容器 colorAdd 暖黄滤镜）
+    # 在 CoreAnimation 中作用于整个子树；把链上所有祖先滤镜按外→内顺序并入叶子，
+    # 让子图层也能获得相同的着色/模糊效果。
+    _chain_filters = []
+    for _e in chain:
+        for _f in (_e['node'].get('filters') or []):
+            _chain_filters.append(_f)
+    _chain_blend = node.get('blend')
+    if not _chain_blend:
+        for _e in reversed(chain):
+            if _e['node'].get('blend'):
+                _chain_blend = _e['node'].get('blend'); break
+    leaf = dict(
+        id=node['sid'], raw_id=node.get('raw_id', ''), name=node.get('name', ''), view=node.get('view', ''),
+        _v2=True, chain=chain, node=node, anims=node.get('anims', []),
+        src=node.get('asset'), asset=node.get('asset'),
+        base_w=node['bw'], base_h=node['bh'],
+        emitter=node.get('emitter'), liquid=node.get('liquid'), video=node.get('video'),
+        gradient=node.get('gradient'), filters=_chain_filters, blend=_chain_blend,
+        text=node.get('text'), text_color=node.get('text_color'), font_size=node.get('font_size', 0.0),
+        font_name=node.get('font_name', ''), text_align=node.get('text_align', 'left'), wrapped=node.get('wrapped', False),
+        fill=node.get('fill'), corner=node.get('corner', 0.0), border_w=node.get('border_w', 0.0),
+        border_col=node.get('border_col'),
+        z=node.get('zpos', 0.0), zpos=node.get('zpos', 0.0),
+    )
+    # 是否 3D / 容器状态动画 / 动态视觉
+    chain_3d = any(_c2_check_3d(e['node'], states) for e in chain)
+    leaf['is3d'] = chain_3d
+    leaf['rich'] = bool(chain_3d or leaf['emitter'] or leaf['liquid'] or leaf['video'] or
+                        leaf['gradient'] is not None or leaf['blend'] or leaf['filters'] or
+                        leaf.get('fill') is not None or leaf.get('text') is not None)
+    # 是否有祖先状态/动画影响几何
+    container_state = False
+    for e in chain:
+        n = e['node']
+        if n is not node and n.get('children'):
+            if any(n['sid'] in sd for sd in states.values()) or n.get('anims') or n.get('rep'):
+                container_state = True
+                break
+    leaf['chain_state'] = container_state
+    # v1.3.31: 整条父链都没有时间动画 / 状态键值 / rep 时，几何结果与时间、状态、过渡都无关，
+    # 逐帧重复算矩阵纯属浪费；首次求值后缓存。生成类(dynamic)图层不缓存。
+    _st_static = (not leaf.get('emitter') and not leaf.get('liquid') and not leaf.get('video'))
+    if _st_static:
+        for e in chain:
+            n = e['node']
+            if n.get('anims') or n.get('rep'):
+                _st_static = False; break
+            _sid = n.get('sid')
+            if any(_sid in sd for sd in states.values()):
+                _st_static = False; break
+    leaf['_static'] = bool(_st_static)
+    return leaf
+
+
+def _c2_effective_children(node, state, states):
+    """v1.3.27: 某状态下节点的有效子层顺序；状态 LKStateSetValue(keyPath=sublayers) 可重排/替换/清空子层。"""
+    kv = (states.get(state) or {}).get(node.get('sid'))
+    if isinstance(kv, dict) and 'sublayers' in kv:
+        return kv.get('sublayers') or []
+    return node.get('children', [])
+
+def _c2_flatten_doc(doc):
+    states = doc.get('states') or {}
+    leaves = []
+    node_info = {}   # sid -> (own_chain, parent_delay)
+    def emit(node, parent_chain, parent_delay):
+        entry = dict(node=node, delay=parent_delay)
+        chain_own = parent_chain + [entry]
+        node_info[node['sid']] = (chain_own, parent_delay)
+        _fl_types = [str((f.get('type') or f.get('name') or '')) for f in (node.get('filters') or [])]
+        _pure_vibrant = ('vibrantColorMatrix' in _fl_types and not node.get('asset') and not node.get('src')
+                         and node.get('gradient') is None and node.get('text') is None and not node.get('children'))
+        if _c2_node_has_content(node) and not _pure_vibrant:
+            leaves.append(_c2_make_leaf(node, chain_own, states))
+        if node.get('rep') and node.get('children'):
+            rep = node['rep']
+            cnt = max(1, min(64, int(rep.get('count', 1))))
+            for i in range(cnt):
+                ei = dict(node=node, delay=parent_delay + i * rep.get('delay', 0.0), rep_i=i)
+                chain_i = parent_chain + [ei]
+                for ch in node.get('children', []):
+                    emit(ch, chain_i, parent_delay + i * rep.get('delay', 0.0))
+        else:
+            for ch in node.get('children', []):
+                emit(ch, chain_own, parent_delay)
+    for r in doc['roots']:
+        emit(r, [], 0.0)
+    # 状态 sublayers 数组里内联定义的新图层（如 catvolleyball-lite 球网）不在初始树里，需要挂到目标父层下
+    inline_roots = {}
+    for _sd in states.values():
+        for _owner, _kv in _sd.items():
+            if not isinstance(_kv, dict):
+                continue
+            _arr = _kv.get('sublayers')
+            if not _arr:
+                continue
+            for _n in _arr:
+                if _n.get('sid') in node_info:
+                    continue
+                inline_roots.setdefault(_n['sid'], (_n, _owner))
+    _pending = True
+    while _pending and inline_roots:
+        _pending = False
+        for _sid, (_n, _owner) in list(inline_roots.items()):
+            if _sid in node_info:
+                inline_roots.pop(_sid, None); continue
+            if _owner in node_info:
+                _chain, _pd = node_info[_owner]
+                emit(_n, _chain, _pd)
+                inline_roots.pop(_sid, None)
+                _pending = True
+    # 每个状态按自身 sublayers 顺序计算叶子可见性和绘制顺序（数组顺序 = 同 zPosition 时的前后层级）
+    _state_names = list(states.keys())
+    _reach = {}; _order = {}
+    for _st in _state_names:
+        _seen = set(); _ord = {}; _cnt = [0]
+        def _visit(_n):
+            _sid = _n['sid']
+            if _sid in _seen:
+                return
+            _seen.add(_sid); _ord[_sid] = _cnt[0]; _cnt[0] += 1
+            for _c in _c2_effective_children(_n, _st, states):
+                if _c is not None:
+                    _visit(_c)
+        for _r in doc['roots']:
+            _visit(_r)
+        _reach[_st] = _seen; _order[_st] = _ord
+    for _i, L in enumerate(leaves):
+        _sid = L['node']['sid']
+        L['_flat_index'] = _i
+        L['_state_visible'] = {_st: (_sid in _reach.get(_st, ())) for _st in _state_names}
+        L['_state_order'] = {_st: _order.get(_st, {}).get(_sid, _i) for _st in _state_names}
+    return leaves
+
+# ---------------------------------------------------------------- 纹理生成 / 物化
+def _c2_np():
+    try:
+        import numpy as _np
+        return _np
+    except Exception:
+        return None
+
+_C2_CV2_CACHE = None
+def _c2_cv2():
+    """v1.3.30: 可选 OpenCV 加速（存在就用，没有自动回退纯 PIL/numpy）。"""
+    global _C2_CV2_CACHE
+    if _C2_CV2_CACHE == 'missing':
+        return None
+    if _C2_CV2_CACHE is None:
+        try:
+            import cv2 as _cv2
+            _C2_CV2_CACHE = _cv2
+        except Exception:
+            _C2_CV2_CACHE = 'missing'
+            return None
+    return _C2_CV2_CACHE
+
+def _v2_get_np_rgba(pkg, key, im):
+    """把 PIL RGBA 图缓存成连续 numpy 数组，供 OpenCV 缩放/旋转复用。"""
+    cv2 = _c2_cv2()
+    np = _c2_np()
+    if cv2 is None or np is None or im is None:
+        return None
+    try:
+        npc = pkg.setdefault('_v2_np_cache', {})
+        nk = (key, im.width, im.height)
+        arr = npc.get(nk)
+        if arr is not None:
+            return arr
+        _im = im if im.mode == 'RGBA' else im.convert('RGBA')
+        arr = np.asarray(_im)
+        if not arr.flags['C_CONTIGUOUS']:
+            arr = np.ascontiguousarray(arr)
+        npc[nk] = arr
+        # v1.3.30: 按项数淘汰（16 项），不再按总像素限制——3000×3000 原图数组单张就有 36M 元素，
+        # 按字节预算会刚插入就被踢掉，导致大图视口旋转每帧重新 np.asarray 耗时 30~50ms。
+        if len(npc) > 16:
+            npc.pop(next(iter(npc)), None)
+        return arr
+    except Exception:
+        return None
+
+def _c2_shape_tex(w, h, fill, radius, border_w, border_col, scale, path=None):
+    iw, ih = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    im = Image.new('RGBA', (iw, ih), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    if path:
+        # v1.3.21: CAShapeLayer 矢量路径
+        ss = max(1, int(round(scale)))
+        sw_, sh_ = iw * ss, ih * ss
+        if sw_ * sh_ <= 16000000:
+            sub_im = Image.new('RGBA', (sw_, sh_), (0, 0, 0, 0))
+            sdr = ImageDraw.Draw(sub_im)
+            subs = _c2_path_flatten(path, steps=14)
+            k = float(ss) * float(scale)
+            for pts in subs:
+                if len(pts) < 2:
+                    continue
+                # 纹理 y 向下、图层本地 y 向上：翻转 y，否则 CAShapeLayer 上下颠倒
+                pp = [(x * k, (h - y) * k) for (x, y) in pts]
+                if fill is not None and len(pp) >= 3:
+                    sdr.polygon(pp, fill=_c2_color4(fill))
+                if border_w and border_w > 0 and border_col is not None:
+                    bw = max(1, int(round(border_w * k)))
+                    sdr.line(pp, fill=_c2_color4(border_col), width=bw, joint='curve')
+                    rr = bw / 2.0
+                    for ex, ey in (pp[0], pp[-1]):
+                        if rr >= 0.5:
+                            sdr.ellipse([ex - rr, ey - rr, ex + rr, ey + rr], fill=_c2_color4(border_col))
+            try:
+                im = sub_im.resize((iw, ih), Image.LANCZOS) if ss > 1 else sub_im
+            except Exception:
+                im = sub_im
+        return im
+    rad = max(0.0, float(radius or 0) * scale)
+    rad = min(rad, min(iw, ih) / 2.0)
+    if fill is not None:
+        fc = _c2_color4(fill)
+        box = [0, 0, iw - 1, ih - 1]
+        if rad > 0.5:
+            dr.rounded_rectangle(box, radius=rad, fill=fc)
+        else:
+            dr.rectangle(box, fill=fc)
+    if border_w and border_w > 0 and border_col is not None:
+        bc = _c2_color4(border_col)
+        bw = max(1, int(round(border_w * scale)))
+        box = [bw // 2, bw // 2, iw - 1 - bw // 2, ih - 1 - bw // 2]
+        if rad > 0.5:
+            dr.rounded_rectangle(box, radius=max(0.0, rad - bw / 2.0), outline=bc, width=bw)
+        else:
+            dr.rectangle(box, outline=bc, width=bw)
+    return im
+
+
+def _c2_gradient_lut(colors, n=1024):
+    np = _c2_np()
+    if not colors:
+        return None
+    if len(colors) == 1:
+        c = _c2_color4(colors[0])
+        if np is not None:
+            return np.tile(np.array(c, dtype=np.uint8), (n, 1))
+        return [c] * n
+    if np is not None:
+        arr = np.array([_c2_color4(c) for c in colors], dtype=np.float32)
+        k = len(arr)
+        xs = np.linspace(0.0, 1.0, n, dtype=np.float32)
+        pos = xs * (k - 1)
+        i0 = np.floor(pos).astype(np.int32)
+        i0 = np.clip(i0, 0, k - 2)
+        fr = (pos - i0)[:, None]
+        out = arr[i0] * (1.0 - fr) + arr[i0 + 1] * fr
+        return np.clip(out, 0, 255).astype(np.uint8)
+    out = []
+    k = len(colors)
+    for i in range(n):
+        u = i / max(1, n - 1) * (k - 1)
+        j = min(int(u), k - 2)
+        fr = u - j
+        a, b = _c2_color4(colors[j]), _c2_color4(colors[j + 1])
+        out.append(tuple(int(round(a[q] + (b[q] - a[q]) * fr)) for q in range(4)))
+    return out
+
+def _c2_gradient_tex(w, h, grad, radius=0.0, scale=1.0):
+    iw, ih = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    colors = grad.get('colors') or [(255, 255, 255, 255), (0, 0, 0, 255)]
+    np = _c2_np()
+    if np is not None:
+        lut = _c2_gradient_lut(colors, 1024)
+        yy, xx = np.mgrid[0:ih, 0:iw].astype(np.float32)
+        u = xx / max(1.0, iw - 1.0)
+        v = 1.0 - yy / max(1.0, ih - 1.0)   # 图像行 0 在上，梯度坐标 y 向上
+        sp, ep = grad.get('start_point', (0.5, 0.0)), grad.get('end_point', (0.5, 1.0))
+        dx, dy = ep[0] - sp[0], ep[1] - sp[1]
+        gtype = str(grad.get('type', 'axial')).lower()
+        if gtype in ('radial', 'circle'):
+            r = math.hypot(dx, dy) or 1.0
+            t = np.sqrt((u - sp[0]) ** 2 + (v - sp[1]) ** 2) / r
+        elif gtype in ('conic', 'conical'):
+            t = (np.arctan2(v - sp[1], u - sp[0]) + math.pi) / (2.0 * math.pi)
+        else:
+            den = dx * dx + dy * dy
+            if den < 1e-9:
+                t = np.zeros_like(u)
+            else:
+                t = ((u - sp[0]) * dx + (v - sp[1]) * dy) / den
+        idx = np.clip((t * 1023.0).astype(np.int32), 0, 1023)
+        arr = lut[idx]
+        im = Image.fromarray(arr, 'RGBA')
+    else:
+        im = Image.new('RGBA', (iw, ih), _c2_color4(colors[0]))
+        dr = ImageDraw.Draw(im)
+        c0, c1 = _c2_color4(colors[0]), _c2_color4(colors[-1])
+        for y in range(ih):
+            t = y / max(1, ih - 1)
+            c = tuple(int(round(c0[q] + (c1[q] - c0[q]) * t)) for q in range(4))
+            dr.line([(0, y), (iw, y)], fill=c)
+    # 圆角蒙版
+    rad = max(0.0, float(radius or 0) * scale)
+    rad = min(rad, min(iw, ih) / 2.0)
+    if rad > 0.5:
+        mask = Image.new('L', (iw, ih), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, iw - 1, ih - 1], radius=rad, fill=255)
+        a = im.getchannel('A')
+        a = ImageChops.multiply(a, mask)
+        im.putalpha(a)
+    return im
+
+def _c2_text_tex(node, w, h, scale, p=None):
+    p = p or _c2_node_base_params(node)
+    iw, ih = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    im = Image.new('RGBA', (iw, ih), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    fill = p.get('fill')
+    rad = max(0.0, float(p.get('corner', 0.0) or 0) * scale)
+    rad = min(rad, min(iw, ih) / 2.0)
+    if fill is not None:
+        fc = _c2_color4(fill)
+        if rad > 0.5:
+            dr.rounded_rectangle([0, 0, iw - 1, ih - 1], radius=rad, fill=fc)
+        else:
+            dr.rectangle([0, 0, iw - 1, ih - 1], fill=fc)
+    if p.get('border_w', 0) > 0 and p.get('border_col') is not None:
+        bw = max(1, int(round(p['border_w'] * scale)))
+        bc = _c2_color4(p['border_col'])
+        if rad > 0.5:
+            dr.rounded_rectangle([bw // 2, bw // 2, iw - 1 - bw // 2, ih - 1 - bw // 2],
+                                 radius=max(0.0, rad - bw / 2.0), outline=bc, width=bw)
+        else:
+            dr.rectangle([bw // 2, bw // 2, iw - 1 - bw // 2, ih - 1 - bw // 2], outline=bc, width=bw)
+    txt = p.get('text')
+    if txt is not None and str(txt) != '':
+        txt = str(txt)
+        aligned = node.get('text_align', 'left')
+        tc = _c2_color4(p.get('text_color') or (255, 255, 255, 255))
+        fs_pt = float(node.get('font_size') or max(8.0, h * 0.5))
+        font = _load_caml_font(max(1.0, fs_pt * scale), node.get('font_name', ''))
+        if font is not None:
+            lines = txt.split('\n') if '\n' in txt else [txt]
+            if node.get('wrapped'):
+                wrapped_lines = []
+                max_w = max(1.0, iw - fs_pt * scale * 0.2)
+                for ln in lines:
+                    if not ln:
+                        wrapped_lines.append('')
+                        continue
+                    cur = ''
+                    for ch in ln:
+                        test = cur + ch
+                        try:
+                            tw = dr.textlength(test, font=font)
+                        except Exception:
+                            tw = len(test) * fs_pt * scale * 0.6
+                        if tw > max_w and cur:
+                            wrapped_lines.append(cur)
+                            cur = ch
+                        else:
+                            cur = test
+                    if cur:
+                        wrapped_lines.append(cur)
+                lines = wrapped_lines or ['']
+            try:
+                asc, desc = font.getmetrics()
+                line_h = asc + desc
+            except Exception:
+                line_h = int(fs_pt * scale * 1.2)
+            total_h = line_h * len(lines)
+            y = (ih - total_h) // 2
+            for ln in lines:
+                try:
+                    tw = dr.textlength(ln, font=font)
+                except Exception:
+                    tw = len(ln) * fs_pt * scale * 0.6
+                if aligned == 'center':
+                    x = (iw - tw) / 2.0
+                elif aligned in ('right', 'trailing'):
+                    x = iw - tw
+                else:
+                    x = 0.0
+                try:
+                    dr.text((x, y), ln, font=font, fill=tc)
+                except Exception:
+                    pass
+                y += line_h
+    return im
+
+def _c2_tex_scale(w, h):
+    mx = max(1.0, float(w), float(h))
+    sf = 3.0 if mx <= 400 else (2.0 if mx <= 800 else (1.6 if mx <= 1600 else 1.0))
+    sf = max(0.35, min(sf, 1800.0 / mx))
+    # 小图层保持足够清晰度
+    if mx < 120:
+        sf = max(sf, min(4.0, 360.0 / mx))
+    return sf
+
+def _c2_has_dynamic_visual(node, states):
+    sid = node['sid']
+    for sd in states.values():
+        kv = sd.get(sid)
+        if not kv:
+            continue
+        for k in ('backgroundColor', 'colors', 'cornerRadius', 'borderWidth', 'string', 'foregroundColor'):
+            if k in kv:
+                return True
+    for a in node.get('anims', []):
+        if a.get('kp') in ('backgroundColor', 'colors', 'cornerRadius', 'borderWidth', 'string'):
+            # 颜色/文本/圆角动画
+            if a.get('kp') == 'colors' or a.get('kp') == 'backgroundColor' or a.get('kp') == 'string':
+                return True
+    return False
+
+def _c2_materialize(pkg, layers, states):
+    n = 0
+    for L in layers:
+        node = L['node']
+        dyn_visual = _c2_has_dynamic_visual(node, states)
+        L['dyn_visual'] = bool(dyn_visual or L.get('emitter') or L.get('liquid') or
+                               (L.get('video') and len(L['video'].get('frames') or []) > 1))
+        if L.get('src'):
+            L['asset'] = L['src']
+            continue
+        if L.get('emitter') or L.get('liquid'):
+            L['asset'] = None
+            continue
+        if L.get('video') and not L.get('src'):
+            fr = L['video'].get('frames') or []
+            L['asset'] = fr[0] if fr else None
+            continue
+        needs_tex = (node.get('fill') is not None or node.get('gradient') is not None or
+                     node.get('text') is not None or (node.get('border_w', 0) > 0) or
+                     node.get('corner', 0) > 0 or node.get('shape_path'))
+        if not needs_tex:
+            L['asset'] = None
+            continue
+        # 只对「静态视觉」生成纹理；动态颜色/文本/渐变的在渲染时实时栅格化
+        if not dyn_visual:
+            try:
+                w, h = node['bw'], node['bh']
+                sf = _c2_tex_scale(w, h)
+                p = _c2_node_base_params(node)
+                p = _c2_apply_state_params(p, node, states, 'Locked')
+                # 如果三态下静态几何不同（宽高），纹理仍按原始 bounds；几何由参数控制
+                if node.get('gradient') is not None:
+                    cols = p.get('gradient_colors') or node['gradient']['colors']
+                    grad = dict(node['gradient']); grad['colors'] = cols
+                    im = _c2_gradient_tex(w, h, grad, p.get('corner', 0.0), sf)
+                    if p.get('border_w', 0) > 0 and p.get('border_col') is not None:
+                        b = _c2_shape_tex(w, h, None, p.get('corner', 0.0), p['border_w'], p.get('border_col'), sf)
+                        im = Image.alpha_composite(im, b)
+                elif node.get('text') is not None:
+                    im = _c2_text_tex(node, w, h, sf, p)
+                else:
+                    im = _c2_shape_tex(w, h, p.get('fill'), p.get('corner', 0.0),
+                                       p.get('border_w', 0), p.get('border_col'), sf,
+                                       path=node.get('shape_path'))
+                key = '__camlv2__%d_%s' % (n, L.get('raw_id') or L.get('id', '') or 'x')
+                n += 1
+                pkg.setdefault('orig', {})[key] = im
+                L['asset'] = key
+                L['tex_scale'] = sf
+            except Exception:
+                L['asset'] = None
+                L['dyn_visual'] = True
+        else:
+            L['asset'] = None
+    # 如果某层没素材也没动态视觉/矢量内容，保留 asset None
+    return
+
+
+def _c2_finalize_pkg(pkg, bg_layers, fl_layers, fg_layers, states_groups, transitions_groups):
+    # 跳过与画布底色相同的整屏纯色根层
+    W, H = pkg['W'], pkg['H']
+    back_rgb = pkg['back_rgb']
+    for _ls in (bg_layers, fl_layers, fg_layers):
+        out = []
+        for L in _ls:
+            if (not L.get('_v2') and L.get('asset') is None and L.get('fill') == back_rgb
+                    and not L.get('text') and L.get('w', 0) >= W * 0.98 and L.get('h', 0) >= H * 0.98):
+                continue
+            if (L.get('_v2') and not L.get('src') and not L.get('gradient') and not L.get('text')
+                    and L.get('fill') is not None and tuple(L['fill'][:3]) == tuple(back_rgb)
+                    and not L.get('emitter') and not L.get('liquid') and not L.get('video')
+                    and len(L.get('chain') or []) <= 1   # v1.3.21: 只有文档根层才可能是画布底色；嵌套的整屏黑/白底板（wiiFIX、i_am_in Dark）必须保留
+                    and L.get('base_w', 0) >= W * 0.98 and L.get('base_h', 0) >= H * 0.98):
+                # 只跳过没有任何子层视觉效果影响的纯底色层；对于 _v2 层的子层已经独立成 leaf，可安全跳过
+                continue
+            out.append(L)
+        _ls[:] = out
+
+
+def parse_tendies(pkg_path, password=None, variant=None):
+    """v1.3.16：全量 CAPlayground / PosterKit .tendies 解析入口。旧版结构解析失败时自动回退旧解析器。"""
+    try:
+        return _parse_tendies_v2(pkg_path, password, variant=variant)
+    except Exception as _e2:
+        try:
+            return _parse_tendies_legacy(pkg_path, password)
+        except Exception:
+            raise _e2
+
+
+def _parse_tendies_heic_backup(z, names, variant=None):
+    """v1.3.20：兼容“设备备份式”苹果合集壁纸包（iOS 26 Light Beams / iPad mini 等）。
+    这类包没有 .ca/main.caml，只有各 descriptor 下的 Wallpaper.plist + HEIC 图片；
+    Wallpaper.plist 的 assets.lockAndHome.default/dark 分别对应浅色/深色外观。"""
+    import plistlib as _pl
+    def _clean_name(n):
+        return not (n.startswith('__MACOSX') or '/__MACOSX/' in n or n.split('/')[-1].startswith('._'))
+    ns = [n for n in names if _clean_name(n) and not n.endswith('/')]
+    plists = [n for n in ns if n.lower().endswith('/wallpaper.plist')]
+    if not plists:
+        # v1.3.21: PhotosPosterProvider 备份容器（PRBPosterExtensionDataStore）。
+        # 没有 Wallpaper.plist / CAML，每个 descriptor 的 output.layerStack 下只有
+        # portrait-layer_background.HEIC + 景深 settling 视频；用背景 HEIC 作为静态壁纸。
+        _pgs = {}
+        for n in ns:
+            low = n.lower()
+            if not low.endswith(('.heic', '.heif', '.jpg', '.jpeg', '.png')):
+                continue
+            if 'thumbnail' in low or '/proxy.' in low or '/adjusted.' in low:
+                continue
+            m = re.search(r'(?:^|/)descriptors/([^/]+)/', n)
+            if not m:
+                if 'output.layerstack' not in low and 'portrait-layer' not in low:
+                    continue
+                k = 'p:%s' % os.path.dirname(n)
+            else:
+                k = 'd:' + m.group(1)
+            pri = 0 if 'portrait-layer_background' in low else (1 if 'output.layerstack' in low else 2)
+            prev = _pgs.get(k)
+            if prev is None or pri < prev[0]:
+                _pgs[k] = (pri, n)
+        if _pgs:
+            _vs = []
+            for i, (k, (_, asset)) in enumerate(sorted(
+                    _pgs.items(), key=lambda kv: -z.getinfo(kv[1][1]).file_size if kv[1][1] in names else 0)):
+                _vs.append(dict(key=k, label='Photos 壁纸 %d' % (i + 1), family='universal',
+                                items=[dict(plist='', base='', pl={}, light=asset, dark=asset,
+                                            state_imgs={})]))
+            plists = []  # 走下方公共组装逻辑
+        else:
+            return None
+    def _desc_key(path):
+        m = re.search(r'(?:^|/)descriptors/([^/]+)/', path)
+        if m:
+            return 'd:' + m.group(1)
+        m = re.search(r'([^/]+)\.wallpaper/', path)
+        return 'w:' + (m.group(1) if m else os.path.dirname(path))
+    def _resolve(base, fn):
+        if not fn:
+            return None
+        cand = (base + '/' + str(fn)).replace('\\', '/')
+        low = cand.lower()
+        for n in ns:
+            if n.replace('\\', '/').lower() == low:
+                return n
+        bn = str(fn).replace('\\', '/').split('/')[-1].lower()
+        for n in ns:
+            if n.split('/')[-1].lower() == bn:
+                return n
+        return None
+    def _pick_asset(entry):
+        if not isinstance(entry, dict):
+            return None
+        for k in ('fullSizeImageFileName', 'imageFileName', 'fileName'):
+            if entry.get(k):
+                return entry.get(k)
+        return None
+    groups = {}
+    for pn in sorted(plists):
+        base = os.path.dirname(pn)
+        try:
+            d = _pl.loads(z.read(pn))
+        except Exception:
+            continue
+        if not isinstance(d, dict):
+            continue
+        assets = d.get('assets') if isinstance(d.get('assets'), dict) else {}
+        lh = assets.get('lockAndHome') if isinstance(assets.get('lockAndHome'), dict) else {}
+        if not lh and isinstance(assets.get('default'), dict):
+            lh = assets
+        light_fn = _pick_asset(lh.get('default'))
+        dark_fn = _pick_asset(lh.get('dark'))
+        # 兼容 assets 直接按状态命名的结构
+        state_imgs = {}
+        for sk in ('lock', 'home', 'sleep'):
+            if isinstance(assets.get(sk), dict):
+                fn = _pick_asset(assets[sk])
+                if fn:
+                    state_imgs[sk] = fn
+        light = _resolve(base, light_fn) if light_fn else None
+        dark = _resolve(base, dark_fn) if dark_fn else None
+        if not light and not dark:
+            # 退化：取同目录任意非缩略图 HEIC/JPEG/PNG
+            cands = []
+            for n in ns:
+                if not n.startswith(base + '/'):
+                    continue
+                low = n.lower()
+                if low.endswith(('.heic', '.heif', '.jpg', '.jpeg', '.png')) and 'thumbnail' not in low:
+                    cands.append(n)
+            cands.sort()
+            if cands:
+                light = cands[0]
+        if not light and not dark:
+            continue
+        key = _desc_key(pn)
+        raw_label = str(d.get('name') or '').strip()
+        if not raw_label:
+            m = re.search(r'\.wallpaper/([^/]+)\.wallpaper/', pn)
+            raw_label = re.sub(r'^\d+\.', '', m.group(1)) if m else key.split(':', 1)[-1][:8]
+        raw_label = re.sub(r'[-_]+', ' ', raw_label).strip() or key.split(':', 1)[-1][:8]
+        blob = ' '.join([pn, light or '', dark or '', str(d.get('logicalScreenClass') or '')]).lower()
+        fam = 'ipad' if '~ipad' in blob else ('iphone' if '~iphone' in blob else 'universal')
+        groups.setdefault(key, dict(key=key, label=raw_label, family=fam, items=[]))
+        # 同 descriptor 多版本：优先有图的第一个
+        if not groups[key]['items']:
+            groups[key]['items'].append(dict(plist=pn, base=base, pl=d, light=light, dark=dark,
+                                             state_imgs=state_imgs))
+    if plists:
+        variants = [v for v in sorted(groups.values(), key=lambda v: v['key']) if v['items']]
+    else:
+        variants = _vs
+    if not variants:
+        return None
+    chosen = 0
+    if variant is not None and variants:
+        if isinstance(variant, str):
+            for i, v in enumerate(variants):
+                if v['key'] == variant or v['label'] == variant:
+                    chosen = i; break
+        else:
+            try:
+                chosen = int(variant)
+            except Exception:
+                chosen = 0
+            if chosen < 0 or chosen >= len(variants):
+                chosen = 0
+    vv = variants[chosen]
+    it = vv['items'][0]
+    base, pl = it['base'], it['pl']
+    light = it['light']
+    dark = it['dark'] or light
+    # 若包内同时提供 lock/home/sleep 分开的图片，则按状态独立使用
+    state_imgs = {}
+    for sk in ('lock', 'home', 'sleep'):
+        fn = it['state_imgs'].get(sk)
+        r = _resolve(base, fn) if fn else None
+        if r:
+            state_imgs[sk] = r
+    # 图片像素尺寸作为画布尺寸，按原始比例交给设备视口裁切
+    from PIL import Image as _Image
+    def _dims(asset):
+        try:
+            im = _Image.open(io.BytesIO(z.read(asset)))
+            return int(im.width), int(im.height)
+        except Exception:
+            return 1, 1
+    W, H = _dims(light or dark)
+    if state_imgs:
+        W, H = _dims(next(iter(state_imgs.values())))
+    layers = []
+    states = {'Locked': {}, 'Unlock': {}, 'Sleep': {}}
+    def _mk_layer(lid, asset, op0=1.0):
+        base_name = asset.replace('\\', '/')
+        return dict(id=lid, w=float(W), h=float(H), x=W * 0.5, y=H * 0.5, z=0.0,
+                    op=op0, op_base=op0, hidden=0.0, rot=0.0, sx=1.0, sy=1.0,
+                    anims=[], asset=base_name)
+    if state_imgs:
+        # 每个状态各自指定图片的变体：三条独立图层，按状态显隐
+        for sk, asset in state_imgs.items():
+            st_name = {'lock': 'Locked', 'home': 'Unlock', 'sleep': 'Sleep'}[sk]
+            lid = 'bg:%s' % sk
+            layers.append(_mk_layer(lid, asset))
+            for s in states:
+                states[s][lid] = {'opacity': 1.0 if s == st_name else 0.0}
+        _have = {'lock': 'Locked', 'home': 'Unlock', 'sleep': 'Sleep'}
+        _missing = [states_s for k, states_s in _have.items() if k not in state_imgs]
+        if _missing and (light or dark):
+            layers.append(_mk_layer('bg:fallback', light or dark))
+            for s in _missing:
+                states[s]['bg:fallback'] = {'opacity': 1.0}
+    elif light and dark and light != dark:
+        # 浅色用于锁屏/桌面，深色用于全天候息屏
+        layers.append(_mk_layer('bg:light', light))
+        layers.append(_mk_layer('bg:dark', dark))
+        for lid in ('bg:light', 'bg:dark'):
+            for s in states:
+                states[s][lid] = {'opacity': 0.0}
+        states['Locked']['bg:light'] = {'opacity': 1.0}
+        states['Unlock']['bg:light'] = {'opacity': 1.0}
+        states['Sleep']['bg:dark'] = {'opacity': 1.0}
+    else:
+        layers.append(_mk_layer('bg:wall', light or dark))
+        for s in states:
+            states[s]['bg:wall'] = {'opacity': 1.0}
+    pkg = dict(z=z, W=W, H=H, back_rgb=(0, 0, 0), family=vv['family'],
+               groups=[(layers, states), ([], {}), ([], {})],
+               transitions=[[], [], []], has_transitions=False,
+               period=0.0, anim_count=0, orig={}, resized={},
+               variants=variants, variant_index=chosen, variant_key=vv['key'],
+               variant_label=vv['label'])
+    # 预读所有用到图片，尽早暴露坏图（也让 GUI 缓存尺寸信息）
+    for L in layers:
+        try:
+            _b = _v2_read_asset_bytes(pkg, L['asset'])
+            if _b is not None:
+                _im = _Image.open(io.BytesIO(_b)).convert('RGBA')
+                pkg['orig'][L['asset']] = _im
+        except Exception:
+            pass
+    return pkg
+
+
+
+def _parse_tendies_v2(pkg_path, password=None, variant=None):
     z = open_wallpaper_package(pkg_path, password)
     names = z.namelist()
-    pat = re.compile(r'_(Background|Floating|Foreground)-(\d+)w-(\d+)h@(\d+)x~iphone\.ca/main\.caml$')
-    cands = {}
+    clean = []
     for n in names:
-        m = pat.search(n)
+        if '__MACOSX' in n or n.split('/')[-1].startswith('._'):
+            continue
+        if n.lower().endswith('/main.caml') or n.lower().endswith('.ca/main.caml'):
+            clean.append(n)
+    if not clean:
+        _bk = _parse_tendies_heic_backup(z, names, variant=variant)
+        if _bk is not None:
+            return _bk
+        _low_ns = [n.lower() for n in names if '__MACOSX' not in n]
+        if any('com.apple.mercuryposter' in n for n in _low_ns):
+            raise ValueError('这是 iOS 26 的 MercuryPoster 系统生成型壁纸包，包内只有外观配置、没有图片或 CAML 图层，无法离线还原画面')
+        raise ValueError('包里找不到任何 .ca/main.caml（不是 .tendies 或为新格式）')
+    # v1.3.17: 多 descriptor 合集包（iPhone14/15Pro/iPadAir 等苹果默认壁纸）只取一个合集项，避免把多套壁纸混成一个包
+    def _desc_key(path):
+        m = re.search(r'(?:^|/)descriptors/([^/]+)/', path)
         if m:
-            cands.setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(3)), int(m.group(4)), n))
+            return 'd:' + m.group(1)
+        m = re.search(r'([^/]+)\.wallpaper/', path)
+        return 'w:' + (m.group(1) if m else path)
+    _dgroups = {}
+    for _n in clean:
+        _dgroups.setdefault(_desc_key(_n), []).append(_n)
+    def _v_fam(names_):
+        if any('~iphone' in x.lower() for x in names_):
+            return 'iphone'
+        if any('~ipad' in x.lower() for x in names_):
+            return 'ipad'
+        return 'universal'
+    def _v_usable(names_):
+        for _nn in names_:
+            _seg = _nn.rsplit('/main.caml', 1)[0].split('/')[-1].lower()
+            if 'background' in _seg or 'wallpaper' in _seg:
+                return True
+        return True
+    def _v_label(key, names_):
+        for _nn in names_:
+            _m = re.search(r'/([^/]+)\.wallpaper/', _nn)
+            if _m:
+                _raw = re.sub(r'^\d+\.', '', _m.group(1))
+                _raw = re.sub(r'-\d+w-\d+h@\d+x(?:~[a-z]+)?$', '', _raw)
+                _raw = re.sub(r'-[A-Za-z]{1,3}\d+(?:-[A-Za-z]{1,3}\d+)*$', '', _raw)
+                _raw = _raw.replace('_', ' ').strip(' -')
+                if _raw:
+                    return _raw
+        return key.split(':', 1)[-1][:8]
+    _all_keys = sorted(_dgroups.keys(), key=lambda k: (
+        0 if any('~iphone' in x.lower() for x in _dgroups[k]) else
+        (1 if any('~ipad' in x.lower() for x in _dgroups[k]) else 2), k))
+    _variants = [dict(key=_k, label=_v_label(_k, _dgroups[_k]), family=_v_fam(_dgroups[_k]))
+                 for _k in _all_keys if _v_usable(_dgroups[_k])]
+    if not _variants:
+        _variants = [dict(key=_all_keys[0], label=_v_label(_all_keys[0], _dgroups[_all_keys[0]]),
+                          family=_v_fam(_dgroups[_all_keys[0]]))] if _all_keys else []
+    # v1.3.21: appearanceAware 包带 Light/Dark 两套完整状态（如 AnimalCrossingSeasons 浅色粉彩 / 深色星空、
+    # WiiBeer 浅色蓝天 / 深色夜空）。检测 CAML 中是否同时存在 Light/Dark 状态名，若存在则把每个
+    # descriptor 变体拆成「浅色 / 深色」两项供下拉选择，默认浅色（默认深色以匹配官网预览，浅色可在外观变体切换）。
+    _ld_desc = {}
+    for _k, _ns in _dgroups.items():
+        _has_l = _has_d = False
+        for _nn in _ns:
+            if not _nn.lower().endswith('/main.caml'):
+                continue
+            try:
+                _s0 = z.read(_nn).decode('utf-8', 'ignore')
+            except Exception:
+                continue
+            if re.search(r'<LKState\s+name="[^"]*Light"', _s0):
+                _has_l = True
+            if re.search(r'<LKState\s+name="[^"]*Dark"', _s0):
+                _has_d = True
+            if _has_l and _has_d:
+                break
+        _ld_desc[_k] = bool(_has_l and _has_d)
+    if any(_ld_desc.get(v['key']) for v in _variants):
+        _vnew = []
+        for _v in _variants:
+            if _ld_desc.get(_v['key']):
+                for _ap, _suf in (('light', '浅色'), ('dark', '深色')):
+                    _nk = _ap[0].upper() + ':' + _v['key']
+                    _dgroups[_nk] = _dgroups[_v['key']]
+                    _vnew.append(dict(key=_nk, label=_v['label'] + ' · ' + _suf, family=_v['family'],
+                                      _appearance=_ap, _base_key=_v['key']))
+            else:
+                _vnew.append(_v)
+        _variants = _vnew
+    # 同名标签（如 5 个 Custom 季节）追加序号，方便区分
+    _lbases = {}
+    for _v in _variants:
+        _lb = _v['label']; _lbases.setdefault(_lb, 0); _lbases[_lb] += 1
+    _lseen = {}
+    for _v in _variants:
+        _lb = _v['label']
+        if _lbases.get(_lb, 0) > 1:
+            _lseen[_lb] = _lseen.get(_lb, 0) + 1
+            _v['label'] = _lb + ' ' + str(_lseen[_lb])
+    _chosen = 0
+    if variant is not None and _variants:
+        if isinstance(variant, str):
+            for _i, _v in enumerate(_variants):
+                if _v['key'] == variant or _v['label'] == variant:
+                    _chosen = _i; break
+        else:
+            try:
+                _chosen = int(variant)
+            except Exception:
+                _chosen = 0
+            if _chosen < 0 or _chosen >= len(_variants):
+                _chosen = 0
+    else:
+        # v1.3.24: appearanceAware 包（Light/Dark 双外观）默认选深色 —— 官网预览（如 Snoopy 深蓝夜空）
+        # 都是深色外观；之前默认浅色导致打开 Snoopy 看到米黄底，误以为渲染不对。浅色仍可在“外观变体”切换。
+        for _i, _v in enumerate(_variants):
+            if _v.get('_appearance') == 'dark':
+                _chosen = _i; break
+    if _variants:
+        clean = _dgroups[_variants[_chosen]['key']]
+    _prefer_dark = (_variants[_chosen].get('_appearance') == 'dark') if _variants else False
+    if os.environ.get('WALLSIM_DARK', '') == '1' and any(_v.get('_appearance') for _v in _variants):
+        _prefer_dark = True
+    # 兼容 Wallpaper.plist appearanceAware（无 Light/Dark 命名状态时按原逻辑不强制深色）
+    # 分类每个文档：family / 文档类型
+    _has_bg_name = any('background' in _n.rsplit('/main.caml', 1)[0].split('/')[-1].lower() for _n in clean)
+    docs = []
+    for n in clean:
+        low = n.lower()
+        fam = 'iphone' if '~iphone' in low else ('ipad' if '~ipad' in low else 'universal')
+        seg = n.rsplit('/main.caml', 1)[0].split('/')[-1].lower()
+        if 'background' in seg:
+            dt = 'Background'
+        elif 'floating' in seg:
+            dt = 'Floating'
+        elif 'foreground' in seg:
+            dt = 'Foreground'
+        elif seg == 'wallpaper.ca' or ('wallpaper' in seg and 'background' not in seg and not _has_bg_name):
+            dt = 'Combined'
+        else:
+            try:
+                txt = z.read(n).decode('utf-8', 'ignore').lower()
+            except Exception:
+                txt = ''
+            if _has_bg_name:
+                # v1.3.21: 分文件包里使用自定义文件名（如 iOSBackupThings 的 spinnyspinny.ca 实为 Floating）
+                if 'name="foreground"' in txt and 'name="floating"' not in txt:
+                    dt = 'Foreground'
+                else:
+                    dt = 'Floating'
+            elif 'name="background"' in txt or 'name="floating"' in txt:
+                dt = 'Combined'
+            else:
+                dt = 'Background' if not any(x['dt'] == 'Background' for x in docs) else 'Floating'
+        try:
+            sz = len(z.read(n)) if hasattr(z, 'read') else 0
+        except Exception:
+            sz = 0
+        docs.append(dict(path=n, base=n.rsplit('/main.caml', 1)[0], family=fam, dt=dt, size=sz))
+    # 选择 family：iPhone 优先，其次 iPad，再次通用（单文件 wallpaper.ca 通常无后缀）
+    fam = None
+    for f in ('iphone', 'ipad', 'universal'):
+        fdocs = [d for d in docs if d['family'] == f]
+        if any(d['dt'] in ('Background', 'Combined') for d in fdocs):
+            fam = f
+            break
+    if fam is None:
+        raise ValueError('包里找不到 iPhone/iPad 版的 Background/Wallpaper caml（不是 .tendies 或为新格式）')
+    fdocs = [d for d in docs if d['family'] == fam]
+    # 同类型多版本取文件最大（通常内容最全）；Combined 与分文件同时存在时优先分文件（更新更完整）
+    by_dt = {}
+    for d in fdocs:
+        if d['dt'] not in by_dt or d['size'] > by_dt[d['dt']]['size']:
+            by_dt[d['dt']] = d
+    use_combined = ('Combined' in by_dt) and ('Background' not in by_dt)
+    parsed = []
+    if use_combined:
+        d = by_dt['Combined']
+        s = z.read(d['path']).decode('utf-8', 'ignore')
+        doc = _c2_parse_doc(s, d['base'], 'wp', 'Combined', prefer_dark=_prefer_dark)
+        parsed.append((d, doc))
+    else:
+        for dt, pfx in (('Background', 'bg'), ('Floating', 'fl'), ('Foreground', 'fg')):
+            d = by_dt.get(dt)
+            if not d:
+                continue
+            s = z.read(d['path']).decode('utf-8', 'ignore')
+            doc = _c2_parse_doc(s, d['base'], pfx, dt, prefer_dark=_prefer_dark)
+            parsed.append((d, doc))
+        if not parsed and 'Combined' in by_dt:
+            d = by_dt['Combined']
+            s = z.read(d['path']).decode('utf-8', 'ignore')
+            doc = _c2_parse_doc(s, d['base'], 'wp', 'Combined', prefer_dark=_prefer_dark)
+            parsed.append((d, doc))
+    if not parsed:
+        raise ValueError('包里找不到可用的 Background/Wallpaper caml')
+    # 汇总
+    W = H = 0
+    bgcol = None
+    states_groups = [{}, {}, {}]
+    trans_groups = [[], [], []]
+    group_layers = [[], [], []]
+    use_begin = [None, None, None]
+    _any_state_sublayers = False
+    for d, doc in parsed:
+        dt = d['dt']
+        if doc.get('has_state_sublayers'):
+            _any_state_sublayers = True
+        for r in doc['roots']:
+            if doc['root_bounds'] and doc['root_bounds'][0] > 2 and doc['root_bounds'][1] > 2 and W == 0:
+                W, H = int(round(doc['root_bounds'][0])), int(round(doc['root_bounds'][1]))
+        if bgcol is None and doc['bgcol'] is not None:
+            bgcol = doc['bgcol']
+        # v1.3.21: 个别包不同视图的 CANVAS 尺寸不一致（如 Static_iOS_Internal 的 Background=390×844、
+        # Floating=2412×5244；iSoda 的 Background=3176²、Floating=428×926）。把非主画布的根层
+        # 用「单一等比缩放 + 居中」映射到主画布，只改根层 transform，不改 bounds / 子层坐标（避免双重缩放）。
+        try:
+            _rb = doc.get('root_bounds')
+            if _rb and _rb[0] > 2 and _rb[1] > 2 and W > 2 and H > 2 and dt != 'Combined':
+                _kx = float(W) / float(_rb[0]); _ky = float(H) / float(_rb[1])
+                if abs(_kx - 1.0) > 0.02 or abs(_ky - 1.0) > 0.02:
+                    _kfit = min(_kx, _ky)
+                    _rw, _rh = float(_rb[0]), float(_rb[1])
+                    for _r in doc['roots']:
+                        _opx, _opy = _r.get('px', 0.0), _r.get('py', 0.0)
+                        _r['px'] = (_opx - _rw * 0.5) * _kfit + W * 0.5
+                        _r['py'] = (_opy - _rh * 0.5) * _kfit + H * 0.5
+                        _r['sx'] = _r.get('sx', 1.0) * _kfit
+                        _r['sy'] = _r.get('sy', 1.0) * _kfit
+        except Exception:
+            pass
+        leaves = _c2_flatten_doc(doc)
+        # 合并状态到组
+        if dt == 'Combined':
+            for L in leaves:
+                v = L.get('view', '')
+                gi = 0 if v == 'Background' else (2 if v == 'Foreground' else 1)
+                group_layers[gi].append(L)
+            for st, sd in doc['states'].items():
+                for gi in range(3):
+                    states_groups[gi].setdefault(st, {}).update(sd)
+            for gi in range(3):
+                trans_groups[gi].extend(doc['transitions'])
+        else:
+            gi = {'Background': 0, 'Floating': 1, 'Foreground': 2}.get(dt, 1)
+            group_layers[gi].extend(leaves)
+            for st, sd in doc['states'].items():
+                states_groups[gi].setdefault(st, {}).update(sd)
+            trans_groups[gi].extend(doc['transitions'])
+    if W <= 2 or H <= 2:
+        # 退化包：按图层最大范围估算
+        W = H = 0
+        for ls in group_layers:
+            for L in ls:
+                W = max(W, int(round(L.get('base_w', 0) or 0)))
+                H = max(H, int(round(L.get('base_h', 0) or 0)))
+        W = max(W, 390); H = max(H, 844)
+    back_rgb = bgcol or (0, 0, 0)
+    _variant_list = [dict(index=_i, key=_v['key'], label=_v['label'], family=_v['family'])
+                     for _i, _v in enumerate(_variants)]
+    _variant_cur = _variant_list[_chosen] if (0 <= _chosen < len(_variant_list)) else dict(index=0, key='default', label='默认', family=fam)
+    pkg = dict(z=z, W=W, H=H, back_rgb=tuple(back_rgb), family=fam, _v2=True,
+               variants=_variant_list, variant_index=_variant_cur['index'],
+               variant_key=_variant_cur['key'], variant_label=_variant_cur['label'],
+               groups=[(group_layers[0], states_groups[0]),
+                       (group_layers[1], states_groups[1]),
+                       (group_layers[2], states_groups[2])],
+               transitions=trans_groups, has_transitions=False,
+               period=0.0, anim_count=0, orig={}, resized={})
+    # 物化 + 计算基线字段
+    for gi in range(3):
+        _c2_materialize(pkg, group_layers[gi], states_groups[gi])
+        for L in group_layers[gi]:
+            info = _c2_eval_world(L, _c2_chain_params(L, states_groups[gi], 'Locked', 0.0))
+            p = info['params']
+            L['w'], L['h'], L['x'], L['y'] = info['w'], info['h'], info['x'], info['y']
+            L['rot'] = info['rot']
+            L['op'] = info['op']
+            L['op_base'] = info['op']
+            L['hidden'] = 1.0 if p.get('hidden') else 0.0
+            L['sx'] = p.get('sx', 1.0); L['sy'] = p.get('sy', 1.0)
+            L['z'] = L.get('zpos', 0.0) + info.get('depth', 0.0) * 0.0001
+            L['fill'] = p.get('fill')
+            L['blend'] = p.get('blend')
+            L['_rich_info0'] = info
+    # v1.3.17: 苹果 CollectionsPoster 包（如 iPhone 15 Pro 默认壁纸）的根图层是 3198×3198 大方画布，
+    # 根图层 position 不在画布中心（2000,2000 才是手机屏幕中心）；按主视觉图层尺寸裁剪出真实屏幕视口。
+    try:
+        _ls0 = group_layers[0]
+        if _ls0:
+            _rootn = _ls0[0]['chain'][0]['node']
+            _rx, _ry = _rootn.get('px', 0.0), _rootn.get('py', 0.0)
+            if abs(_rx - W / 2.0) > 3 or abs(_ry - H / 2.0) > 3:
+                _cands = [L for L in _ls0 if L.get('asset') and L.get('w', 0) > 0 and L.get('h', 0) > 0 and not L.get('is3d')]
+                if _cands:
+                    _main = max(_cands, key=lambda L: L['w'] * L['h'])
+                    _vw, _vh = float(_main['w']), float(_main['h'])
+                    if _vw >= 100 and _vh >= 100 and _vw < W * 0.95 and _vh < H * 0.95:
+                        _vcx, _vcy = float(_main['x']), float(_main['y'])
+                        pkg['view_rect'] = (_vcx - _vw / 2.0, _vcy + _vh / 2.0, _vw, _vh)
+                        pkg['W'], pkg['H'] = int(round(_vw)), int(round(_vh))
+    except Exception:
+        pass
+    _c2_finalize_pkg(pkg, group_layers[0], group_layers[1], group_layers[2], states_groups, trans_groups)
+    # 是否带高级特性：统一标记走 CPU 富渲染（GPU 继续服务普通 2D 包）
+    has_rich = bool(_any_state_sublayers)
+    has_3d = False
+    for ls in group_layers:
+        for L in ls:
+            if L.get('liquid') or L.get('emitter') or L.get('video') or L.get('dyn_visual'):
+                has_rich = True
+            if L.get('blend') not in (None, '', 'normalBlendMode', 'normal'):
+                has_rich = True
+            if L.get('filters'):
+                has_rich = True
+            if L.get('is3d'):
+                has_rich = True; has_3d = True
+            if L.get('chain_state'):
+                has_rich = True
+            if L.get('gradient') is not None:
+                # 静态渐变已物化成纹理，GPU 也能正常画；仅动态渐变需要富渲染
+                if L.get('dyn_visual'):
+                    has_rich = True
+            if L.get('dyn_visual'):
+                has_rich = True
+    pkg['has_3d'] = has_3d
+    pkg['has_state_sublayers'] = bool(_any_state_sublayers)
+    pkg['use_cpu'] = bool(has_rich)
+    pkg['rich'] = bool(has_rich)
+    # 动画周期/anim_count
+    period = 0.0; anim_count = 0
+    for ls, sd in zip(group_layers, states_groups):
+        for L in ls:
+            for e in L.get('chain', []):
+                for a in e['node'].get('anims', []):
+                    anim_count += 1
+                    dur = a.get('duration', 0.0) or 0.0
+                    spd = abs(a.get('speed', 1.0) or 1.0)
+                    if dur > 0 and spd > 0:
+                        loop = dur / spd * (2.0 if a.get('auto') else 1.0)
+                        period = max(period, loop)
+            if L.get('emitter'):
+                for c in L['emitter'].get('cells', []):
+                    period = max(period, float(c.get('lifetime', 1.0) or 1.0))
+            if L.get('video'):
+                period = max(period, float(L['video'].get('duration', 1.0) or 1.0))
+    pkg['period'] = period
+    pkg['anim_count'] = anim_count
+    pkg['_v2_time_static'] = (anim_count == 0 and not any(
+        L.get('emitter') or L.get('video') for ls in group_layers for L in ls))
+    # has_transitions 兼容
+    pkg['has_transitions'] = (any(bool(tt) for tt in trans_groups) and
+                              any(('Locked' in st and 'Unlock' in st)
+                                  for st in states_groups))
+    return pkg
+
+
+
+def _parse_tendies_legacy(pkg_path, password=None):
+    """解析 .tendies / .tendiex 壁纸包（iPhone 优先，兼容 iPad 包）：图层、状态值、关键帧动画。
+    v1.3.15 起兼容 CAPlayground/PosterKit 常见写法：静态 transform scale、嵌套 sublayers、
+    <contents src=...> 平铺写法、纯 backgroundColor 圆角形状、CATextLayer 文本、hidden 状态。"""
+    z = open_wallpaper_package(pkg_path, password)
+    names = z.namelist()
+    pats = (
+        ('iphone', re.compile(r'_(Background|Floating|Foreground)-(\d+)w-(\d+)h@(\d+)x~iphone\.ca/main\.caml$')),
+        ('ipad', re.compile(r'_(Background|Floating|Foreground)-(\d+)w-(\d+)h@(\d+)x~ipad\.ca/main\.caml$')),
+    )
+    family, cands = None, {}
+    for fam, pat in pats:
+        c = {}
+        for n in names:
+            m = pat.search(n)
+            if m:
+                c.setdefault(m.group(1), []).append((int(m.group(2)), int(m.group(3)), int(m.group(4)), n))
+        if 'Background' in c:
+            family, cands = fam, c
+            break
     if 'Background' not in cands:
-        raise ValueError('包里找不到 iPhone 版的 Background caml（不是 .tendies 或为新格式）')
+        raise ValueError('包里找不到 iPhone/iPad 版的 Background caml（不是 .tendies 或为新格式）')
     bw, bh, bsc, bn = max(cands['Background'], key=lambda t: t[0] * t[1])
     W, H = bw, bh
 
@@ -2887,7 +7160,7 @@ def parse_tendies(pkg_path, password=None):
         lst = cands.get(tag)
         if not lst:
             return None, None
-        same = [t for t in lst if (t[0], t[1]) == (W, H)]
+        same = [t for t in lst if (t[0], t[1]) == (bw, bh)]
         pick = same[0] if same else lst[0]
         n = pick[3]
         return z.read(n).decode('utf-8', 'ignore'), n.rsplit('/main.caml', 1)[0]
@@ -2897,82 +7170,280 @@ def parse_tendies(pkg_path, password=None):
 
     def parse_caml(s, base):
         layers, states, transitions, bgcol = [], {}, [], None
-        root = ET.fromstring(s)
-        for el in root.iter():
-            t = _tag(el)
-            if t == 'CALayer':
-                if bgcol is None and el.attrib.get('backgroundColor'):
+        root_bounds = [None]
+        IDENT = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+        def _static_scale(tr, el=None):
+            # v1.3.15: CAML 的 CALayer 静态 transform 属性里带 scale(sx, sy, 1)，
+            # 例如 390×844 画布上的 390×274 壁纸层靠 scale(3.1,3.1,1) 铺满全屏；
+            # 之前只读 state 里的 scale 且读错了 keyPath，导致层按 1× 渲染成中间一条小横幅。
+            sx = sy = 1.0
+            mm = re.search(r'scale\s*\(\s*([-+]?[0-9.eE]+)(?:\s*,\s*([-+]?[0-9.eE]+))?(?:\s*,[^)]*)?\)', tr or '')
+            if mm:
+                try:
+                    sx = float(mm.group(1))
+                    sy = float(mm.group(2)) if mm.group(2) is not None else sx
+                except Exception:
+                    sx = sy = 1.0
+            if el is not None:
+                for k in ('transform.scale.xy', 'transform.scale'):
+                    if k in el.attrib:
+                        try:
+                            sx = sy = float(el.attrib[k])
+                        except Exception:
+                            pass
+                        break
+            return sx, sy
+
+        def _static_rot(el):
+            if 'transform.rotation.z' in el.attrib:
+                try:
+                    return float(el.attrib['transform.rotation.z'])
+                except Exception:
+                    pass
+            tr = el.attrib.get('transform', '')
+            mm = re.search(r'rotate\s*\(\s*([-+]?[0-9.eE]+)\s*deg', tr or '')
+            if mm:
+                try:
+                    return math.radians(float(mm.group(1)))
+                except Exception:
+                    pass
+            return 0.0
+
+        def _parse_rgb(txt):
+            try:
+                p = [float(v) for v in str(txt).split()]
+                if len(p) >= 3:
+                    return tuple(int(round(min(1.0, max(0.0, v)) * 255)) for v in p[:3])
+            except Exception:
+                pass
+            return None
+
+        def _parse_anims(el):
+            anims = []
+            for ch in el:
+                if _tag(ch) != 'animations':
+                    continue
+                for a in ch:
+                    if _tag(a) != 'animation':
+                        continue
+                    kp = a.attrib.get('keyPath', '')
+                    raw = []
+                    for v in a.iter():
+                        vt = _tag(v)
+                        try:
+                            if vt == 'CGPoint':
+                                xx, yy = v.attrib.get('value', '0 0').split()
+                                raw.append((float(xx), float(yy)))
+                            elif vt in ('real', 'integer', 'float'):
+                                raw.append(float(v.attrib.get('value', '0')))
+                        except Exception:
+                            pass
+                    if not raw:
+                        continue
                     try:
-                        p = [float(v) for v in el.attrib['backgroundColor'].split()]
-                        if len(p) >= 3:
-                            bgcol = tuple(int(round(min(1.0, max(0.0, v)) * 255)) for v in p[:3])
+                        dur = float(a.attrib.get('duration', '0') or 0)
+                        spd = float(a.attrib.get('speed', '1') or 1)
                     except Exception:
-                        pass
-                src = None
-                for ch in el:                       # 只认直接子节点 <contents>
-                    if _tag(ch) == 'contents':
+                        dur, spd = 0.0, 1.0
+                    if dur <= 0 or spd == 0:
+                        continue
+                    auto = a.attrib.get('autoreverses', '0') in ('1', 'true', 'YES', 'yes')
+                    rep = a.attrib.get('repeatCount', '')
+                    rep_inf = rep in ('inf', 'INF', 'infinity') or a.attrib.get('repeatDuration', '') in ('inf', 'INF')
+                    anims.append(dict(kp=kp, vals=raw, duration=dur, speed=spd, auto=auto, rep_inf=rep_inf))
+            return anims
+
+        def process_layer(el, parent_m):
+            nonlocal bgcol
+            a = el.attrib
+            etype = _tag(el)
+            try:
+                bv = [float(v) for v in a.get('bounds', '0 0 1 1').split()]
+            except Exception:
+                bv = [0.0, 0.0, 1.0, 1.0]
+            if len(bv) >= 4:
+                # CGRect 语义：x y width height（width/height 是后两个数，负 origin 不能相减）
+                bx, by, lw, lh = bv[0], bv[1], bv[2], bv[3]
+            elif len(bv) == 2:
+                bx, by, lw, lh = 0.0, 0.0, bv[0], bv[1]
+            else:
+                bx = by = 0.0
+                lw = lh = 1.0
+            if lw <= 0:
+                lw = 1.0
+            if lh <= 0:
+                lh = 1.0
+            if root_bounds[0] is None and lw > 2 and lh > 2:
+                root_bounds[0] = (lw, lh)
+            try:
+                pv = [float(v) for v in a.get('position', '0 0').split()]
+                px, py = (pv[0], pv[1]) if len(pv) >= 2 else (0.0, 0.0)
+            except Exception:
+                px = py = 0.0
+            try:
+                av = [float(v) for v in a.get('anchorPoint', '0.5 0.5').split()]
+                ax, ay = (av[0], av[1]) if len(av) >= 2 else (0.5, 0.5)
+            except Exception:
+                ax = ay = 0.5
+            try:
+                op0 = float(a.get('opacity', '1') or 1)
+            except Exception:
+                op0 = 1.0
+            hidden = a.get('hidden', '0') in ('1', 'true', 'YES', 'yes')
+            try:
+                zpos = float(a.get('zPosition', '0') or 0)
+            except Exception:
+                zpos = 0.0
+            try:
+                corner = float(a.get('cornerRadius', '0') or 0)
+            except Exception:
+                corner = 0.0
+            sx, sy = _static_scale(a.get('transform', ''), el)
+            rot = _static_rot(el)
+
+            # 本层坐标系 -> 父层坐标系：T(position) * R(rot) * S(sx,sy) * T(-anchor*size)
+            # bounds.origin 只影响子层坐标系（子层 point 相对 bounds.origin），不影响本层 frame 尺寸。
+            ca, sa = math.cos(rot), math.sin(rot)
+            local = _caml_mat_mul(
+                (1.0, 0.0, 0.0, 1.0, px, py),
+                _caml_mat_mul(
+                    (ca, sa, -sa, ca, 0.0, 0.0),
+                    _caml_mat_mul((sx, 0.0, 0.0, sy, 0.0, 0.0),
+                                  (1.0, 0.0, 0.0, 1.0, -(ax * lw), -(ay * lh)))))
+            world = _caml_mat_mul(parent_m, local)
+
+            src = None
+            fill = _parse_rgb(a.get('backgroundColor'))
+            text = None
+            text_color = None
+            font_size = 0.0
+            font_name = ''
+            if etype == 'CATextLayer':
+                for ch in el:
+                    ct = _tag(ch)
+                    if ct == 'string':
+                        text = ch.attrib.get('value', '')
+                    elif ct == 'font':
+                        font_name = ch.attrib.get('value', '')
+            for ch in el:
+                ct = _tag(ch)
+                if ct == 'contents':
+                    # 兼容 <contents><CGImage src/></contents> 和 <contents type="CGImage" src="..."/>
+                    if ch.attrib.get('src'):
+                        src = ch.attrib.get('src')
+                    else:
                         for g in ch:
                             if _tag(g) == 'CGImage':
                                 src = g.attrib.get('src')
+                elif ct == 'backgroundColor':
+                    try:
+                        bop = float(ch.attrib.get('opacity', '1') or 1)
+                    except Exception:
+                        bop = 1.0
+                    if bop <= 0.001:
+                        fill = None
+                    elif ch.attrib.get('value'):
+                        fill = _parse_rgb(ch.attrib['value']) or fill
+                elif ct == 'string' and text is None:
+                    text = ch.attrib.get('value', '')
+            if 'foregroundColor' in a:
+                text_color = _parse_rgb(a.get('foregroundColor'))
+            try:
+                font_size = float(a.get('fontSize', '0') or 0)
+            except Exception:
+                font_size = 0.0
+            if bgcol is None and etype == 'CALayer' and a.get('backgroundColor') and fill is not None:
+                bgcol = fill
+
+            anims = _parse_anims(el)
+            if src or fill is not None or text is not None:
+                a_, b_, c_, d_, _tx, _ty = world
+                sxw, syw = math.hypot(a_, b_), math.hypot(c_, d_)
+                if sxw < 1e-4:
+                    sxw = 1.0
+                if syw < 1e-4:
+                    syw = 1.0
+                rotw = math.atan2(b_, a_)
+                if _flip:
+                    rotw = -rotw       # 翻转 y 轴后把旋转角还原为 CAML(y 向下) 语义
+                cx, cy = _caml_mat_apply(world, lw * 0.5, lh * 0.5)
+                L = dict(
+                    id=a.get('id', ''), w=lw * sxw, h=lh * syw, x=cx, y=cy, z=zpos,
+                    op=(0.0 if hidden else op0), op_base=op0, hidden=(1.0 if hidden else 0.0),
+                    rot=rotw, sx=1.0, sy=1.0, anims=anims,
+                    asset=(base + '/' + src) if src else None)
                 if not src:
+                    if fill is not None:
+                        L['fill'] = fill
+                        L['radius'] = corner
+                    if text is not None:
+                        L['text'] = text
+                        L['text_color'] = text_color or fill or (255, 255, 255)
+                        L['font_size'] = font_size or max(8.0, lh * 0.5)
+                        L['font_name'] = font_name
+                        L['text_align'] = a.get('alignmentMode', 'center')
+                layers.append(L)
+
+            # 子层坐标系：父层 bounds 坐标（原点为 bounds.origin）
+            child_pm = _caml_mat_mul(world, (1.0, 0.0, 0.0, 1.0, -bx, -by))
+            for ch in el:
+                if _tag(ch) == 'sublayers':
+                    for sub in ch:
+                        if _tag(sub) in ('CALayer', 'CATextLayer'):
+                            process_layer(sub, child_pm)
+
+        root = ET.fromstring(s)
+        # geometryFlipped=1 的 CAML（iPad/CAPlayground 常见）使用 y 向下坐标；
+        # 用 F:(x,y)->(x,H-y) 把整棵树统一到本程序内部的 y 向上坐标，避免画面上下颠倒（阴影跑到头上）。
+        _tops = [ch for ch in root if _tag(ch) in ('CALayer', 'CATextLayer')]
+        if not _tops:
+            _one = next((ch for ch in root.iter() if _tag(ch) in ('CALayer', 'CATextLayer')), None)
+            if _one is not None:
+                _tops = [_one]
+        _flip = False
+        _fh = 0.0
+        if _tops:
+            _a0 = _tops[0].attrib
+            _flip = _a0.get('geometryFlipped', '0') in ('1', 'true', 'YES', 'yes')
+            try:
+                _bv0 = [float(v) for v in _a0.get('bounds', '0 0 1 1').split()]
+                if len(_bv0) >= 4:
+                    _fh = _bv0[3]
+            except Exception:
+                _fh = 0.0
+        _root_ids = set(t.attrib.get('id', '') for t in _tops if t.attrib.get('id'))
+        _base_m = (1.0, 0.0, 0.0, -1.0, 0.0, _fh) if (_flip and _fh > 0) else IDENT
+        for ch in _tops:
+            process_layer(ch, _base_m)
+        # 解析 <LKState>：每层在各状态下的属性值
+        for el in root.iter():
+            if _tag(el) != 'LKState':
+                continue
+            name = el.attrib.get('name', '')
+            d = {}
+            for sv in el.iter():
+                if _tag(sv) != 'LKStateSetValue':
                     continue
-                b = [float(v) for v in el.attrib.get('bounds', '0 0 1 1').split()]
-                p = [float(v) for v in el.attrib.get('position', '0 0').split()]
-                anims = []
-                for ch in el:
-                    if _tag(ch) != 'animations':
-                        continue
-                    for a in ch:
-                        if _tag(a) != 'animation':
-                            continue
-                        kp = a.attrib.get('keyPath', '')
-                        raw = []
-                        for v in a.iter():
-                            vt = _tag(v)
-                            try:
-                                if vt == 'CGPoint':
-                                    xx, yy = v.attrib.get('value', '0 0').split()
-                                    raw.append((float(xx), float(yy)))
-                                elif vt in ('real', 'integer', 'float'):
-                                    raw.append(float(v.attrib.get('value', '0')))
-                            except Exception:
-                                pass
-                        if not raw:
-                            continue
+                tid, kp, val = sv.attrib.get('targetId', ''), sv.attrib.get('keyPath', ''), None
+                for v in sv.iter():
+                    if _tag(v) == 'value':
                         try:
-                            dur = float(a.attrib.get('duration', '0') or 0)
-                            spd = float(a.attrib.get('speed', '1') or 1)
+                            val = float(v.attrib.get('value', ''))
                         except Exception:
-                            dur, spd = 0.0, 1.0
-                        if dur <= 0 or spd == 0:
-                            continue
-                        auto = a.attrib.get('autoreverses', '0') in ('1', 'true', 'YES', 'yes')
-                        rep = a.attrib.get('repeatCount', '')
-                        rep_inf = rep in ('inf', 'INF', 'infinity') or a.attrib.get('repeatDuration', '') in ('inf', 'INF')
-                        anims.append(dict(kp=kp, vals=raw, duration=dur, speed=spd, auto=auto, rep_inf=rep_inf))
-                layers.append(dict(
-                    id=el.attrib.get('id', ''), w=b[2] - b[0], h=b[3] - b[1],
-                    x=p[0], y=p[1], z=float(el.attrib.get('zPosition', '0') or 0),
-                    op=float(el.attrib.get('opacity', '1') or 1),
-                    rot=float(el.attrib.get('transform.rotation.z', '0') or 0),
-                    anims=anims, asset=base + '/' + src))
-            elif t == 'LKState':
-                name = el.attrib.get('name', '')
-                d = {}
-                for sv in el.iter():
-                    if _tag(sv) != 'LKStateSetValue':
+                            val = None
+                        break
+                if val is not None:
+                    d.setdefault(tid, {})[kp] = val
+            states[name] = d
+        # 翻转组的 state 位置值也在 y 向下坐标系里：position.y -> H - y（根层自身除外）
+        if _flip and _fh > 0:
+            for _sd in states.values():
+                for _tid, _kv in _sd.items():
+                    if _tid in _root_ids:
                         continue
-                    tid, kp, val = sv.attrib.get('targetId', ''), sv.attrib.get('keyPath', ''), None
-                    for v in sv.iter():
-                        if _tag(v) == 'value':
-                            try:
-                                val = float(v.attrib.get('value', ''))
-                            except Exception:
-                                val = None
-                            break
-                    if val is not None:
-                        d.setdefault(tid, {})[kp] = val
-                states[name] = d
+                    if 'position.y' in _kv:
+                        _kv['position.y'] = _fh - _kv['position.y']
         # 解析 <stateTransitions>：每个 LKStateTransition 下包一层 <elements>，里面是各图层的过渡弹簧参数
         for el in root.iter():
             if _tag(el) != 'LKStateTransition':
@@ -3000,18 +7471,23 @@ def parse_tendies(pkg_path, password=None):
             transitions.append(dict(fromState=el.attrib.get('fromState', ''),
                                     toState=el.attrib.get('toState', ''),
                                     elements=elems))
-        return layers, states, transitions, bgcol
+        return layers, states, transitions, bgcol, root_bounds[0]
 
     so, base = group_caml('Background')
-    bg_layers, bg_states, bg_trans, bg_col = parse_caml(so, base)
-    fl_layers, fl_states, fl_trans, fl_col = [], {}, [], None
+    bg_layers, bg_states, bg_trans, bg_col, bg_root = parse_caml(so, base)
+    fl_layers, fl_states, fl_trans, fl_col, fl_root = [], {}, [], None, None
     sf, basef = group_caml('Floating')
     if sf:
-        fl_layers, fl_states, fl_trans, fl_col = parse_caml(sf, basef)
-    fg_layers, fg_states, fg_trans, fg_col = [], {}, [], None
+        fl_layers, fl_states, fl_trans, fl_col, fl_root = parse_caml(sf, basef)
+    fg_layers, fg_states, fg_trans, fg_col, fg_root = [], {}, [], None, None
     sfg, baseg = group_caml('Foreground')
     if sfg:
-        fg_layers, fg_states, fg_trans, fg_col = parse_caml(sfg, baseg)
+        fg_layers, fg_states, fg_trans, fg_col, fg_root = parse_caml(sfg, baseg)
+    # v1.3.15: 画布尺寸以 CAML 根层 bounds 为准（如 iPad 包文件名 810×1080，但根画布可能是 3176×3176 方形设计）
+    for _root in (bg_root, fl_root, fg_root):
+        if _root and _root[0] > 1 and _root[1] > 1:
+            W, H = int(round(_root[0])), int(round(_root[1]))
+            break
     back_rgb = bg_col or fl_col or fg_col or (0, 0, 0)
     trans_groups = [bg_trans, fl_trans, fg_trans]
     has_transitions = (any(bool(tt) for tt in trans_groups) and
@@ -3026,20 +7502,44 @@ def parse_tendies(pkg_path, password=None):
                 anim_count += 1
                 loop = a['duration'] / a['speed'] * (2.0 if a['auto'] else 1.0)
                 period = max(period, loop)
-    return dict(z=z, W=W, H=H, back_rgb=back_rgb,
-                groups=[(bg_layers, bg_states), (fl_layers, fl_states), (fg_layers, fg_states)],
-                transitions=trans_groups, has_transitions=has_transitions,
-                period=period, anim_count=anim_count, orig={}, resized={})
+    # 跳过与画布底色相同的整屏纯色根层（避免每台机型多烘焙一张无意义全屏纹理）
+    for _ls in (bg_layers, fl_layers, fg_layers):
+        _ls[:] = [L for L in _ls if not (
+            L.get('asset') is None and L.get('fill') == back_rgb and not L.get('text')
+            and L.get('w', 0) >= W * 0.98 and L.get('h', 0) >= H * 0.98)]
+    pkg = dict(z=z, W=W, H=H, back_rgb=back_rgb, family=family,
+               groups=[(bg_layers, bg_states), (fl_layers, fl_states), (fg_layers, fg_states)],
+               transitions=trans_groups, has_transitions=has_transitions,
+               period=period, anim_count=anim_count, orig={}, resized={})
+    _materialize_caml_vectors(pkg)
+    return pkg
+
+def _anim_lerp_val(a, b, fr):
+    if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)) and len(a) == len(b):
+        return tuple(_anim_lerp_val(x, y, fr) for x, y in zip(a, b))
+    if isinstance(a, str) or isinstance(b, str) or a is None or b is None:
+        return b if fr >= 0.5 else a
+    try:
+        return a + (b - a) * fr
+    except Exception:
+        return b if fr >= 0.5 else a
 
 
 def _eval_anim(an, t):
-    dur, spd = an['duration'], an['speed']
-    u = (t * spd) / dur
-    if an['auto']:
+    dur, spd = an['duration'], an.get('speed', 1.0) or 1.0
+    begin = an.get('begin', 0.0) or 0.0
+    off = an.get('offset', 0.0) or 0.0
+    tt = t - off
+    if begin > 0.0:
+        tt -= begin
+    if tt < 0.0:
+        tt = 0.0
+    u = (tt * spd) / dur
+    if an.get('auto'):
         u = u % 2.0
         if u > 1.0:
             u = 2.0 - u
-    elif an['rep_inf']:
+    elif an.get('rep_inf'):
         u = u % 1.0
     else:
         u = min(1.0, max(0.0, u))
@@ -3047,13 +7547,38 @@ def _eval_anim(an, t):
     n = len(vals)
     if n == 1:
         return vals[0]
-    f = u * (n - 1)
-    i = min(int(f), n - 2)
-    fr = f - i
+    kt = an.get('key_times')
+    mode = str(an.get('mode', 'linear')).lower()
+    if mode == 'discrete':
+        if kt and len(kt) == n:
+            idx = 0
+            for j, k in enumerate(kt):
+                if u >= k:
+                    idx = j
+            return vals[min(idx, n - 1)]
+        idx = min(int(u * n + 1e-9), n - 1)
+        return vals[idx]
+    if kt and len(kt) == n:
+        seg = 0
+        for j in range(n - 1):
+            if kt[j] <= u <= kt[j + 1]:
+                seg = j
+                break
+            if u > kt[j + 1]:
+                seg = j
+        if u <= kt[0]:
+            return vals[0]
+        if u >= kt[-1]:
+            return vals[-1]
+        i = min(seg, n - 2)
+        span = kt[i + 1] - kt[i]
+        fr = 0.0 if span <= 1e-9 else (u - kt[i]) / span
+    else:
+        f = u * (n - 1)
+        i = min(int(f), n - 2)
+        fr = f - i
     a, b = vals[i], vals[i + 1]
-    if isinstance(a, tuple):
-        return (a[0] + (b[0] - a[0]) * fr, a[1] + (b[1] - a[1]) * fr)
-    return a + (b - a) * fr
+    return _anim_lerp_val(a, b, fr)
 
 
 def _spring_progress_at(elapsed, params):
@@ -3131,17 +7656,23 @@ def _pair_transition_duration(pkg, from_s, to_s):
 
 
 def transition_cycle(pkg):
-    """返回状态动画循环时间轴：
-    Locked 停留 → 解锁(Locked→Unlock) → Unlock 停留 → 回锁(Unlock→Locked)
-    → Locked 停留 → 全天候(Locked→Sleep) → Sleep 停留 → 回锁(Sleep→Locked)。"""
+    """返回状态动画循环时间轴（v1.3.6 合并解锁动画并整体提速）：
+    Locked 停留 → 上滑解锁(Locked→Unlock) → 桌面停留 → 下滑回锁(Unlock→Locked)
+    → Locked 停留 → 全天候(Locked→Sleep) → Sleep 停留 → 回锁(Sleep→Locked)。
+    过渡段先按 STATE_ANIM_MAX_TRANS 封顶，再除以 STATE_ANIM_SPEED；layer_geom_transition 的 elapsed
+    也乘以同一倍率，保证过渡与时间轴同步结束。"""
     cyc = pkg.get('_trans_cycle')
     if cyc is None:
-        fwd = max(0.1, min(3.0, _pair_transition_duration(pkg, 'Locked', 'Unlock')))
-        back = max(0.1, min(3.0, _pair_transition_duration(pkg, 'Unlock', 'Locked')))
-        to_sleep = max(0.1, min(3.0, _pair_transition_duration(pkg, 'Locked', 'Sleep')))
-        wake = max(0.1, min(3.0, _pair_transition_duration(pkg, 'Sleep', 'Locked')))
+        def _fast(_from, _to):
+            raw = max(0.1, min(STATE_ANIM_MAX_TRANS, _pair_transition_duration(pkg, _from, _to)))
+            return max(0.18, raw / STATE_ANIM_SPEED)
+        fwd = TRANS_FWD_DUR
+        back = TRANS_BACK_DUR
+        to_sleep = _fast('Locked', 'Sleep')
+        wake = _fast('Sleep', 'Locked')
         cyc = dict(lock=TRANS_LOCK_HOLD, fwd=fwd, unlock=TRANS_UNLOCK_HOLD, back=back,
-                   gap=TRANS_LOCK_GAP, to_sleep=to_sleep, sleep=TRANS_SLEEP_HOLD, wake=wake)
+                   gap=TRANS_LOCK_GAP, to_sleep=to_sleep, sleep=TRANS_SLEEP_HOLD, wake=wake,
+                   speed=STATE_ANIM_SPEED)
         cyc['total'] = (cyc['lock'] + cyc['fwd'] + cyc['unlock'] + cyc['back'] +
                         cyc['gap'] + cyc['to_sleep'] + cyc['sleep'] + cyc['wake'])
         pkg['_trans_cycle'] = cyc
@@ -3183,24 +7714,243 @@ def _ease01(u):
     return u * u * (3.0 - 2.0 * u)
 
 
+def state_anim_ui_phase(pkg, t):
+    """v1.3.7：状态动画 UI 阶段。返回 (phase, u)：
+    phase='locked' 锁屏停留/全天候（u=0）；'fwd' 上滑解锁（u 0→1 线性，时长 cyc['fwd']）；
+    'home' 桌面停留（u=1）；'back' 下滑回锁（u 0→1 线性，时长 cyc['back']）。"""
+    cyc = transition_cycle(pkg)
+    sA, sB, te, ph = transition_timeline(pkg, t)
+    if ph:
+        if sA == 'Locked' and sB == 'Unlock':
+            return 'fwd', max(0.0, min(1.0, te / max(0.01, cyc['fwd'])))
+        if sA == 'Unlock' and sB == 'Locked':
+            return 'back', max(0.0, min(1.0, te / max(0.01, cyc['back'])))
+        return 'locked', 0.0
+    return ('home', 1.0) if sA == 'Unlock' else ('locked', 0.0)
+
+
+def state_anim_ui_p(pkg, t):
+    """兼容旧接口：状态动画中的解锁 UI 总进度 p（0=锁屏 UI，1=桌面 UI）。"""
+    phase, u = state_anim_ui_phase(pkg, t)
+    if phase == 'home':
+        return 1.0
+    if phase == 'locked':
+        return 0.0
+    if phase == 'fwd':
+        return u
+    return 1.0 - u
+
+
+def state_anim_wall_elapsed(pkg, te, sA=None, sB=None):
+    """状态动画壁纸图层过渡用 elapsed：按「原始弹簧时长 / 压缩后的过渡时长」放大，
+    保证被 STATE_ANIM_MAX_TRANS 封顶的长过渡在段末也能 100% 落到目标状态，不出现跳变。"""
+    cyc = transition_cycle(pkg)
+    factor = float(cyc.get('speed', STATE_ANIM_SPEED))
+    if sA and sB and sA != sB:
+        dur_map = {('Locked', 'Unlock'): cyc['fwd'], ('Unlock', 'Locked'): cyc['back'],
+                   ('Locked', 'Sleep'): cyc['to_sleep'], ('Sleep', 'Locked'): cyc['wake']}
+        cd = dur_map.get((sA, sB))
+        if cd and cd > 1e-4:
+            raw = max(0.1, _pair_transition_duration(pkg, sA, sB))
+            factor = raw / cd
+    return float(te) * factor
+
+
+def unlock_anim_timeline(t):
+    """真实上滑解锁时间轴。返回 (phase, p, wall_elapsed, wall_from, wall_to)：
+    phase: 'locked' 锁屏停留 / 'fwd' 上滑解锁 / 'home' 桌面停留 / 'back' 下滑回锁；
+    p: 0=锁屏 UI，1=桌面 UI（回锁阶段从 1 回到 0）；
+    wall_elapsed/from/to: 供壁纸人物层复用原有 Locked↔Unlock 过渡。"""
+    tt = float(t) % UNLOCK_ANIM_TOTAL
+    if tt < UNLOCK_ANIM_LOCK_HOLD:
+        return 'locked', 0.0, 0.0, 'Locked', 'Locked'
+    tt -= UNLOCK_ANIM_LOCK_HOLD
+    if tt < UNLOCK_ANIM_FWD:
+        u = tt / UNLOCK_ANIM_FWD
+        return 'fwd', _ease01(u), tt, 'Locked', 'Unlock'
+    tt -= UNLOCK_ANIM_FWD
+    if tt < UNLOCK_ANIM_HOME_HOLD:
+        return 'home', 1.0, 0.0, 'Unlock', 'Unlock'
+    tt -= UNLOCK_ANIM_HOME_HOLD
+    if tt < UNLOCK_ANIM_BACK:
+        u = tt / UNLOCK_ANIM_BACK
+        return 'back', 1.0 - _ease01(u), tt, 'Unlock', 'Locked'
+    tt -= UNLOCK_ANIM_BACK
+    return 'locked', 0.0, 0.0, 'Locked', 'Locked'
+
+
+def _unlock_anim_pill_text(t):
+    phase, p, _te, _sf, _st = unlock_anim_timeline(t)
+    if phase == 'locked':
+        return '锁屏 · Locked'
+    if phase == 'fwd':
+        return '上滑解锁中…' if p < 0.55 else '进入桌面…'
+    if phase == 'home':
+        return '桌面 · 解锁完成'
+    return '下滑回锁…'
+
+
+# ---------------------------------------------------------------- v1.3.7 参考视频逐帧实测运动表
+# 参考屏 884×1920；时间均相对各自动作起点（解锁/回锁开始），单位秒。
+# 锁屏整层刚性上滑：位移(px，向上为正) 0 → 1920 完全离屏（实测约 1.667→2.22s，相对 0→0.55s）
+_KF_LOCK_FWD = [
+    (0.000, 0.0), (0.017, 86.0), (0.033, 248.0), (0.050, 464.0), (0.067, 697.0),
+    (0.083, 921.0), (0.100, 1121.0), (0.117, 1290.0), (0.133, 1428.0), (0.150, 1538.0),
+    (0.167, 1626.0), (0.183, 1693.0), (0.200, 1743.0), (0.217, 1778.0), (0.233, 1920.0),
+]
+# 锁屏整层从屏顶刚性降下：offset(px，负=在屏顶上方) -1920 → 0（实测 3.717→4.467，相对 0→0.75s）
+_KF_LOCK_BACK = [
+    (0.000, -1920.0), (0.116, -1672.0), (0.133, -1640.0), (0.150, -1603.0),
+    (0.166, -1564.0), (0.183, -1520.0), (0.200, -1471.0), (0.216, -1416.0),
+    (0.233, -1357.0), (0.250, -1296.0), (0.266, -1230.0), (0.283, -1160.0),
+    (0.333, -893.0), (0.350, -784.0), (0.366, -662.0), (0.383, -601.0),
+    (0.400, -490.0), (0.416, -396.0), (0.433, -318.0), (0.450, -254.0),
+    (0.466, -201.0), (0.483, -158.0), (0.500, -123.0), (0.516, -96.0),
+    (0.533, -74.0), (0.550, -57.0), (0.566, -44.0), (0.583, -33.0),
+    (0.600, -25.0), (0.616, -18.0), (0.633, -13.0), (0.650, -12.0),
+    (0.666, -8.0), (0.683, -6.0), (0.700, -4.0), (0.716, -2.0),
+    (0.733, -2.0), (0.750, 0.0),
+]
+# 搜索胶囊 + Dock 整组刚性上滑：向下偏移量(px) 367(刚好在屏下) → 0（实测 2.133→2.533，相对 0.466→0.866s）
+_KF_BOTTOM_FWD = [
+    (0.233, 367.0), (0.250, 334.0), (0.267, 294.0), (0.283, 256.0), (0.300, 223.0),
+    (0.317, 193.0), (0.333, 166.5), (0.350, 141.5), (0.367, 120.5), (0.383, 101.5),
+    (0.400, 85.0), (0.417, 70.0), (0.433, 57.0), (0.450, 46.0), (0.467, 37.0),
+    (0.483, 29.0), (0.500, 21.5), (0.517, 16.0), (0.533, 11.0), (0.550, 7.0),
+    (0.567, 3.5), (0.583, 0.0), (0.600, -2.0), (0.650, -6.0), (0.683, -7.5),
+    (0.750, -4.5), (0.800, 0.0),
+]
+# 回锁时搜索+Dock 先停在原位，随后快速下滑出屏：向下偏移量(px) 0 → 367（相对 0.40→0.60s）
+_KF_BOTTOM_BACK = [
+    (0.400, 0.0), (0.433, 7.0), (0.466, 57.0), (0.500, 133.0),
+    (0.533, 183.0), (0.566, 213.0), (0.600, 367.0),
+]
+# Folia 图标+名称：从屏幕右上角外斜向左下滑入，末段轻微过冲回弹；(dx,dy) 相对最终位置，dy 负=向上
+_KF_FOLIA_FWD = [
+    (0.483, (240.0, -270.0)), (0.516, (200.0, -235.0)), (0.550, (125.0, -170.0)),
+    (0.583, (74.0, -122.0)), (0.616, (46.0, -76.0)), (0.633, (36.0, -60.0)),
+    (0.666, (22.0, -38.0)), (0.700, (14.0, -22.0)), (0.733, (6.0, -12.0)),
+    (0.766, (2.0, -5.0)), (0.800, (0.0, 0.0)), (0.816, (-2.0, -2.0)),
+    (0.850, (0.0, 0.0)),
+]
+_FWD_DESK_REL = 0.217      # v1.3.9: 桌面顶部状态栏瞬时出现（新参考实测 0.817s，相对解锁起点）
+_FWD_LOCK_GONE_REL = 0.233 # v1.3.9: 锁屏层完全滑出屏顶（新参考 0.833s，相对解锁起点）
+_FWD_BOTTOM_START_REL = 0.233  # v1.3.9: 底部搜索+Dock组开始露头（新参考 0.833s）
+_BACK_DESK_OFF_REL = 0.035     # 回锁一开始桌面顶部状态栏直接消失
+_BACK_BOTTOM_START_REL = 0.400 # 底部组保持到 4.117s 再下滑
+_BACK_BOTTOM_GONE_REL = 0.620  # 底部组完全滑出屏底
+_BACK_FOLIA_OUT_REL = 0.28     # 回锁 Folia 快速斜滑回右上角（不淡化）
+
+
+def _kf_at(t, pts):
+    """关键帧表线性插值（pts=[(t, v)]，v 可为数值或 tuple）。"""
+    if t <= pts[0][0]:
+        return pts[0][1]
+    for i in range(1, len(pts)):
+        t0, v0 = pts[i - 1]
+        t1, v1 = pts[i]
+        if t <= t1:
+            f = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+            if isinstance(v0, (tuple, list)):
+                return tuple(a + (b - a) * f for a, b in zip(v0, v1))
+            return v0 + (v1 - v0) * f
+    return pts[-1][1]
+
+
+def _unlock_ui_ops(phase, u):
+    """v1.3.7 按参考视频实测计算各 UI 图层的 (dxf, dyf, op)：
+    dxf/dyf 相对整屏宽/高的位移比例（dyf 正=向下），op 为透明度（除全天候状态栏外恒为 0/1，不做渐隐）。
+    phase/u 来自 state_anim_ui_phase()。CPU 与 GPU 共用同一组参数。"""
+    u = 0.0 if u < 0.0 else (1.0 if u > 1.0 else u)
+    h_ref = 1920.0
+    w_ref = 884.0
+    lock_dy = 0.0
+    lock_op = 1.0
+    desk_op = 0.0
+    bottom_dy = 0.0
+    bottom_op = 0.0
+    fx, fy, fop = 240.0 / w_ref, -270.0 / h_ref, 0.0
+
+    if phase == 'fwd':
+        rel = u * _FWD_REF_DUR  # v1.3.9: 1:1 映射新参考视频实测时间表
+        if rel < _FWD_LOCK_GONE_REL:
+            lock_dy = -float(_kf_at(rel, _KF_LOCK_FWD)) / h_ref
+            lock_op = 1.0
+        else:
+            lock_dy = -1.0
+            lock_op = 0.0
+        desk_op = 1.0 if rel >= _FWD_DESK_REL else 0.0
+        if rel >= _FWD_BOTTOM_START_REL:
+            bottom_dy = float(_kf_at(rel, _KF_BOTTOM_FWD)) / h_ref
+            bottom_op = 1.0
+        else:
+            bottom_dy = 367.0 / h_ref
+            bottom_op = 0.0
+        if rel >= 0.483:
+            _fx, _fy = _kf_at(rel, _KF_FOLIA_FWD)
+            fx, fy, fop = _fx / w_ref, _fy / h_ref, 1.0
+    elif phase == 'back':
+        rel = u * TRANS_BACK_DUR
+        lock_dy = float(_kf_at(rel, _KF_LOCK_BACK)) / h_ref
+        lock_op = 1.0
+        desk_op = 1.0 if rel < _BACK_DESK_OFF_REL else 0.0
+        if rel < _BACK_BOTTOM_START_REL:
+            bottom_dy, bottom_op = 0.0, 1.0
+        elif rel < _BACK_BOTTOM_GONE_REL:
+            bottom_dy = float(_kf_at(rel, _KF_BOTTOM_BACK)) / h_ref
+            bottom_op = 1.0
+        else:
+            bottom_dy, bottom_op = 400.0 / h_ref, 0.0
+        if rel < _BACK_FOLIA_OUT_REL:
+            _q = rel / _BACK_FOLIA_OUT_REL
+            _s = _q * _q
+            fx, fy, fop = 240.0 * _s / w_ref, -270.0 * _s / h_ref, 1.0
+        else:
+            fx, fy, fop = 240.0 / w_ref, -270.0 / h_ref, 0.0
+    elif phase == 'home':
+        lock_dy, lock_op = 0.0, 0.0
+        desk_op = 1.0
+        bottom_dy, bottom_op = 0.0, 1.0
+        fx, fy, fop = 0.0, 0.0, 1.0
+    else:  # locked（锁屏停留 / 全天候 / 回锁结束后）
+        lock_dy, lock_op = 0.0, 1.0
+        desk_op = 0.0
+        bottom_dy, bottom_op = 367.0 / h_ref, 0.0
+        fx, fy, fop = 240.0 / w_ref, -270.0 / h_ref, 0.0
+
+    return {
+        'time':        (0.0, lock_dy, lock_op),
+        'status':      (0.0, lock_dy, lock_op),
+        'lock_rest':   (0.0, lock_dy, lock_op),
+        'desk':        (0.0, 0.0, desk_op),
+        'home_search': (0.0, bottom_dy, bottom_op),
+        'home_icons':  (0.0, 0.0, 0.0),  # v1.3.8: 桌面 Folia 已移除
+        'home_dock':   (0.0, bottom_dy, bottom_op),
+    }
+
+
 def overlay_state_params(pkg, state, t):
     """返回 (锁屏界面透明度, 解锁桌面状态栏透明度, 全天候减暗量 0~1)。
     Locked：锁屏完整界面；Unlock：锁屏界面淡出、桌面状态栏淡入；
-    Sleep：保留锁屏界面并整体减暗；状态动画中按过渡进度平滑切换。"""
-    if state == TRANS_STATE and pkg.get('has_transitions'):
+    Sleep：保留锁屏界面并整体减暗；状态动画中按过渡进度平滑切换（v1.3.6 起不论包内
+    是否显式带 stateTransitions 都统一走 transition_timeline，时间轴用压缩后的节拍）。"""
+    if state == TRANS_STATE:
+        cyc = transition_cycle(pkg)
         sA, sB, te, trans_phase = transition_timeline(pkg, t)
         if not trans_phase:
             state = sA
         else:
-            dur = max(0.1, _pair_transition_duration(pkg, sA, sB))
-            p = _ease01(te / dur)
             if sA == 'Locked' and sB == 'Unlock':
+                p = _ease01(te / max(0.01, cyc['fwd']))
                 return 1.0 - p, p, 0.0
             if sA == 'Unlock' and sB == 'Locked':
+                p = _ease01(te / max(0.01, cyc['back']))
                 return p, 1.0 - p, 0.0
             if sA == 'Locked' and sB == 'Sleep':
+                p = _ease01(te / max(0.01, cyc['to_sleep']))
                 return 1.0, 0.0, p
             if sA == 'Sleep' and sB == 'Locked':
+                p = _ease01(te / max(0.01, cyc['wake']))
                 return 1.0, 0.0, 1.0 - p
             return 1.0, 0.0, 0.0
     if state == 'Unlock':
@@ -3254,27 +8004,340 @@ def composite_time_ui(out, ui_parts_small, pkg, state, t):
     return out
 
 
+# ---------------------------------------------------------------- 18 系统毛玻璃（Dock / 搜索胶囊 / 锁屏按钮）
+# v1.3.13: 按用户反馈重做“可见的模糊”：不是单纯降低透明度，而是真正对背景做强高斯模糊后再叠加自适应毛玻璃：
+#   1) sigma 调到 30（参考 1920 高度）：比旧版 10 强得多，又能保留柔化的明暗色块，不会把背景平均成一块平灰；
+#   2) Dock / 搜索胶囊的白底不再固定 24%，而是随模糊后亮度自适应：暗部约 6%，亮部约 18%，背景的模糊色块能透出来；
+#   3) 提饱和 1.45，模拟 iOS 材质的 vibrancy；锁屏手电筒/相机保留深色玻璃底 + 白色图标。
+FROST_SIGMA_REF = 30.0
+FROST_SATURATION = 1.45
+_GLASS_MASK_LUT = [min(255, int(round(v * 255.0 / GLASS_ALPHA))) for v in range(256)]
+_FROST_HOME_DARK_T = GLASS_TINT_DARK_ALPHA / 255.0
+_FROST_HOME_T = GLASS_TINT_ALPHA / 255.0
+_FROST_DARK_T = GLASS_ALPHA / 255.0
+_FROST_HOME_TINT_LUT = []
+for _v in range(256):
+    _x = max(0.0, min(1.0, (_v / 255.0 - 0.15) / 0.50))
+    _sm = _x * _x * (3.0 - 2.0 * _x)
+    _FROST_HOME_TINT_LUT.append(int(round(255.0 * (_FROST_HOME_DARK_T + (_FROST_HOME_T - _FROST_HOME_DARK_T) * _sm))))
+_FROST_DARK_LUT = [max(0, min(255, int(round(v * (1.0 - _FROST_DARK_T))))) for v in range(256)]
+
+
+def _make_glass_rim(layer, op=0.16, erode_px=2):
+    """v1.3.12: 从毛玻璃 alpha 蒙版提取一圈很淡的亮边，模拟 iOS 18 材质的玻璃高光轮廓。"""
+    a = layer.getchannel('A').point(_GLASS_MASK_LUT)
+    k = max(3, int(erode_px) * 2 + 1)
+    er = a.filter(ImageFilter.MinFilter(k))
+    rim_a = ImageChops.subtract(a, er).point(
+        lambda v: max(0, min(255, int(round(v * op)))))
+    rim = Image.new('RGBA', layer.size, (255, 255, 255, 0))
+    rim.putalpha(rim_a)
+    rim._glass_bbox = rim.getbbox()
+    return rim
+
+
+def _img_alpha_bbox(im):
+    if im is None:
+        return None
+    b = getattr(im, '_glass_bbox', None)
+    if b is None:
+        b = im.getbbox()
+        try:
+            im._glass_bbox = b
+        except Exception:
+            pass
+    return b
+
+
+def _composite_shifted_layer(out, layer, dx_px, dy_px, op):
+    """把整幅图层按像素偏移+透明度合成到 out（只处理非透明包围盒，省内存）。"""
+    if layer is None or op <= 0.001:
+        return
+    bbox = _img_alpha_bbox(layer)
+    if not bbox:
+        return
+    W, H = out.size
+    x0, y0, x1, y1 = bbox
+    idx = int(round(dx_px))
+    idy = int(round(dy_px))
+    sx0, sy0, sx1, sy1 = x0 + idx, y0 + idy, x1 + idx, y1 + idy
+    cx0, cy0 = max(0, sx0), max(0, sy0)
+    cx1, cy1 = min(W, sx1), min(H, sy1)
+    if cx1 <= cx0 or cy1 <= cy0:
+        return
+    piece = layer.crop((cx0 - idx, cy0 - idy, cx1 - idx, cy1 - idy))
+    if op < 0.999:
+        piece = _alpha_scaled(piece, op)
+    out.alpha_composite(piece, (cx0, cy0))
+
+
+def _frost_blur_crop(src_rgb, sigma):
+    """快速高斯模糊：先降采样（最多 4×）模糊再双三次放大，视觉接近全分辨率高斯但快很多。
+    v1.3.31: 有 OpenCV 时用 cv2 高斯+缩放在 C 里完成（放大预览每帧有 2~3 块毛玻璃，
+    PIL 的 BICUBIC 放大 + HSV 提饱和在这里要 15~40ms，换 cv2 后约 2~4ms）。"""
+    cv2 = _c2_cv2()
+    np = _c2_np()
+    if cv2 is not None and np is not None:
+        try:
+            arr = np.asarray(src_rgb.convert('RGB'))
+            h, w = arr.shape[:2]
+            ds = max(1, min(4, int(round(sigma / 3.0))))
+            # 小图多线程调度反而慢 3 倍（实测 8 线程 16.5ms vs 1 线程 5.5ms）
+            try:
+                _nt = cv2.getNumThreads()
+                if _nt != 1:
+                    cv2.setNumThreads(1)
+            except Exception:
+                _nt = 0
+            try:
+                if ds > 1:
+                    sw = max(1, w // ds); sh = max(1, h // ds)
+                    small = cv2.resize(arr, (sw, sh), interpolation=cv2.INTER_LINEAR)
+                    small = cv2.GaussianBlur(small, (0, 0), max(0.05, sigma / float(ds)))
+                    blur = cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+                else:
+                    blur = cv2.GaussianBlur(arr, (0, 0), max(0.05, sigma))
+                f = float(FROST_SATURATION)
+                gray = cv2.cvtColor(blur, cv2.COLOR_RGB2GRAY)
+                out = cv2.addWeighted(blur, f, cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB), 1.0 - f, 0.0)
+            finally:
+                if _nt and _nt != 1:
+                    cv2.setNumThreads(_nt)
+            return Image.fromarray(out, 'RGB')
+        except Exception:
+            pass
+    ds = max(1, min(4, int(round(sigma / 3.0))))
+    if ds > 1:
+        sw = max(1, src_rgb.width // ds)
+        sh = max(1, src_rgb.height // ds)
+        small = src_rgb.resize((sw, sh), Image.BILINEAR)
+        small = small.filter(ImageFilter.GaussianBlur(max(0.05, sigma / float(ds))))
+        blur = small.resize(src_rgb.size, Image.BICUBIC)
+    else:
+        blur = src_rgb.filter(ImageFilter.GaussianBlur(max(0.05, sigma)))
+    return ImageEnhance.Color(blur).enhance(FROST_SATURATION)
+
+
+def _glass_mask_crop_cached(glass, box, op):
+    """v1.3.31: 玻璃遮罩 LUT 只对整块 glass 做一次，逐帧按当前可见框裁剪并缓存（含透明度量化）。"""
+    full = getattr(glass, '_frost_mask_full', None)
+    if full is None:
+        full = glass.getchannel('A').point(_GLASS_MASK_LUT)
+        try:
+            glass._frost_mask_full = full
+        except Exception:
+            pass
+    oq = 500 if op >= 0.999 else max(0, min(500, int(round(op * 500.0))))
+    cache = getattr(glass, '_frost_mask_crops', None)
+    if cache is None:
+        cache = {}
+        try:
+            glass._frost_mask_crops = cache
+        except Exception:
+            cache = None
+    key = (box, oq)
+    if cache is not None:
+        m = cache.get(key)
+        if m is not None:
+            return m
+    m = full.crop(box)
+    if oq < 500:
+        m = m.point([min(255, int(round(v * oq / 500.0))) for v in range(256)])
+    if cache is not None:
+        if len(cache) > 48:
+            cache.clear()
+        cache[key] = m
+    return m
+
+
+def _frost_tint_rgb(bcrop, key):
+    """把模糊后的背景块做成毛玻璃主色：home 玻璃按亮度叠白，锁屏按钮压暗。"""
+    cv2 = _c2_cv2()
+    np = _c2_np()
+    if cv2 is not None and np is not None:
+        try:
+            arr = np.asarray(bcrop.convert('RGB'))
+            if key.startswith('home_'):
+                lut = np.asarray(_FROST_HOME_TINT_LUT, dtype=np.uint8)
+                gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+                a = cv2.LUT(gray, lut).astype(np.uint16)[..., None]
+                arr16 = arr.astype(np.uint16)
+                out = ((arr16 * (255 - a) + 255 * a + 127) // 255).astype(np.uint8)
+            else:
+                lut = np.asarray(_FROST_DARK_LUT, dtype=np.uint8)
+                out = cv2.LUT(arr, lut)
+            return Image.fromarray(out, 'RGB')
+        except Exception:
+            pass
+    if key.startswith('home_'):
+        lum = bcrop.convert('L').point(_FROST_HOME_TINT_LUT)
+        return Image.composite(Image.new('RGB', bcrop.size, (255, 255, 255)), bcrop, lum)
+    r, g, b = bcrop.split()
+    return Image.merge('RGB', (r.point(_FROST_DARK_LUT), g.point(_FROST_DARK_LUT), b.point(_FROST_DARK_LUT)))
+
+
+def _composite_frosted_glass(out, parts, key, dxf, dyf, op):
+    """在 out（当前已合成的壁纸/人物画面）上叠加一块 18 系统毛玻璃：
+    柔和投影 -> 强高斯模糊 + 提饱和 -> 浅色/深色半透明材质叠加 -> 清晰的图标/文字。"""
+    if op <= 0.001:
+        return
+    W, H = out.size
+    dx = int(round(dxf * W))
+    dy = int(round(dyf * H))
+    _composite_shifted_layer(out, parts.get(key + '_shadow'), dx, dy, op)
+    glass = parts.get(key + '_glass')
+    if glass is not None:
+        bbox = _img_alpha_bbox(glass)
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            sx0, sy0, sx1, sy1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
+            cx0, cy0 = max(0, sx0), max(0, sy0)
+            cx1, cy1 = min(W, sx1), min(H, sy1)
+            if cx1 > cx0 and cy1 > cy0:
+                mask = _glass_mask_crop_cached(glass, (cx0 - dx, cy0 - dy, cx1 - dx, cy1 - dy), op)
+                sigma = FROST_SIGMA_REF * H / 1920.0
+                pad = int(math.ceil(sigma * 2.8)) + 2
+                bx0, by0 = max(0, cx0 - pad), max(0, cy0 - pad)
+                bx1, by1 = min(W, cx1 + pad), min(H, cy1 + pad)
+                src_rgb = out.crop((bx0, by0, bx1, by1)).convert('RGB')
+                blur = _frost_blur_crop(src_rgb, sigma)
+                bcrop = blur.crop((cx0 - bx0, cy0 - by0, cx1 - bx0, cy1 - by0))
+                rgb = _frost_tint_rgb(bcrop, key)
+                patch = rgb.convert('RGBA')
+                patch.putalpha(mask)
+                out.alpha_composite(patch, (cx0, cy0))
+    _composite_shifted_layer(out, parts.get(key + '_rim'), dx, dy, op)
+    _composite_shifted_layer(out, parts.get(key + '_icons'), dx, dy, op)
+
+
+def _composite_glass_or_legacy(out, parts, key, dxf, dyf, op):
+    if op <= 0.001:
+        return
+    if (key + '_glass') in parts:
+        _composite_frosted_glass(out, parts, key, dxf, dyf, op)
+    else:
+        im = parts.get(key)
+        if im is not None:
+            li = _layer_shift_xy_alpha(im, dxf * im.width, dyf * im.height, op)
+            if li is not None:
+                out.alpha_composite(li)
+
+
 def composite_front_ui(out, ui_parts_small, pkg, state, t):
     """CPU 路径：在人物图层之上叠加锁屏按钮/横条、状态栏、桌面栏、灵动岛与横条，再返回画面。"""
     if not ui_parts_small:
         return out
     lock_op, desk_op, dim = overlay_state_params(pkg, state, t)
     if desk_op > 0.001:
-        out.alpha_composite(_alpha_scaled(ui_parts_small['desk'], desk_op))
+        _composite_shifted_layer(out, ui_parts_small.get('desk'), 0, 0, desk_op)
     if lock_op > 0.001:
-        if 'lock_rest' in ui_parts_small and 'status' in ui_parts_small:
-            out.alpha_composite(_alpha_scaled(ui_parts_small['lock_rest'], lock_op))
-            _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+        _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+        if 'lock_btn_glass' in ui_parts_small:
+            _composite_frosted_glass(out, ui_parts_small, 'lock_btn', 0.0, 0.0, lock_op)
+            _composite_shifted_layer(out, ui_parts_small.get('lock_bar'), 0, 0, lock_op)
+            if _sop > 0.001 and 'status' in ui_parts_small:
+                _composite_shifted_layer(out, ui_parts_small.get('status'), 0, 0, _sop)
+        elif 'lock_rest' in ui_parts_small and 'status' in ui_parts_small:
+            _composite_shifted_layer(out, ui_parts_small.get('lock_rest'), 0, 0, lock_op)
             if _sop > 0.001:
-                out.alpha_composite(_alpha_scaled(ui_parts_small['status'], _sop))
+                _composite_shifted_layer(out, ui_parts_small.get('status'), 0, 0, _sop)
         elif 'lock_aod' in ui_parts_small and 'status' in ui_parts_small:
-            out.alpha_composite(_alpha_scaled(ui_parts_small['lock_aod'], lock_op))
-            _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+            _composite_shifted_layer(out, ui_parts_small.get('lock_aod'), 0, 0, lock_op)
             if _sop > 0.001:
-                out.alpha_composite(_alpha_scaled(ui_parts_small['status'], _sop))
+                _composite_shifted_layer(out, ui_parts_small.get('status'), 0, 0, _sop)
         else:
-            out.alpha_composite(_alpha_scaled(ui_parts_small['lock'], lock_op))
-    out.alpha_composite(ui_parts_small['hw'])
+            _composite_shifted_layer(out, ui_parts_small.get('lock'), 0, 0, lock_op)
+    _composite_shifted_layer(out, ui_parts_small.get('hw'), 0, 0, 1.0)
+    return out
+
+
+def _layer_shift_xy_alpha(im, dx_px, dy_px, op):
+    """返回原图层按 alpha 缩放并按 (dx_px, dy_px) 平移后的副本；超出画布自动裁掉。"""
+    if op <= 0.001:
+        return None
+    src = _alpha_scaled(im, op) if op < 0.999 else im
+    idx = int(round(dx_px))
+    idy = int(round(dy_px))
+    if idx == 0 and idy == 0:
+        return src
+    W, H = im.size
+    sx0 = max(0, -idx)
+    sx1 = min(W, W - idx)
+    sy0 = max(0, -idy)
+    sy1 = min(H, H - idy)
+    if sx1 <= sx0 or sy1 <= sy0:
+        return None
+    out = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    out.paste(src.crop((sx0, sy0, sx1, sy1)), (sx0 + idx, sy0 + idy))
+    return out
+
+
+def _layer_shift_alpha(im, dy_px, op):
+    return _layer_shift_xy_alpha(im, 0, dy_px, op)
+
+
+def composite_unlock_time_ui(out, ui_parts_small, phase, u):
+    """v1.3.7 CPU 路径：锁屏日期/大时钟在人物图层之下，随锁屏整层一起刚性上滑/下滑（不淡化）。"""
+    if not ui_parts_small:
+        return out
+    im = ui_parts_small.get('time')
+    if im is None:
+        return out
+    dxf, dyf, op = _unlock_ui_ops(phase, u)['time']
+    if op > 0.001:
+        _composite_shifted_layer(out, im, dxf * im.width, dyf * im.height, op)
+    return out
+
+
+def composite_unlock_front_ui(out, ui_parts_small, phase, u, dim=0.0):
+    """v1.3.10 CPU 路径（状态动画合并解锁 UI）：刚体位移不淡化；
+    锁屏按钮/横条随整层上滑，桌面状态栏瞬时出现，搜索/Dock 整组上滑（毛玻璃随位置实时模糊背景）；
+    灵动岛常驻；全天候 dim>0 时仅状态栏按旧逻辑随减暗淡出。"""
+    if not ui_parts_small:
+        return out
+    ops = _unlock_ui_ops(phase, u)
+    W, H = out.size
+    L = ui_parts_small
+
+    # 1) 锁屏底部按钮（毛玻璃圆片）+ 底部横条，随锁屏整层一起位移
+    dxf, dyf, op = ops['lock_rest']
+    if op > 0.001:
+        if 'lock_btn_glass' in L:
+            _composite_frosted_glass(out, L, 'lock_btn', dxf, dyf, op)
+            _composite_shifted_layer(out, L.get('lock_bar'), dxf * W, dyf * H, op)
+        else:
+            im = L.get('lock_rest')
+            if im is not None:
+                li = _layer_shift_xy_alpha(im, dxf * im.width, dyf * im.height, op)
+                if li is not None:
+                    out.alpha_composite(li)
+
+    # 2) 状态栏 / 桌面状态栏
+    for key in ('status', 'desk'):
+        im = L.get(key)
+        if im is None:
+            continue
+        dxf, dyf, op = ops[key]
+        if key == 'status':
+            op *= max(0.0, 1.0 - max(0.0, min(1.0, dim)))
+        if op <= 0.001:
+            continue
+        _composite_shifted_layer(out, im, dxf * W, dyf * H, op)
+
+    # 3) 搜索胶囊 / 桌面图标（空）/ Dock：整组上滑，背景按当前位置实时模糊
+    dxf, dyf, op = ops['home_search']
+    _composite_glass_or_legacy(out, L, 'home_search', dxf, dyf, op)
+    dxf, dyf, op = ops['home_icons']
+    if op > 0.001:
+        im = L.get('home_icons')
+        if im is not None:
+            _composite_shifted_layer(out, im, dxf * W, dyf * H, op)
+    dxf, dyf, op = ops['home_dock']
+    _composite_glass_or_legacy(out, L, 'home_dock', dxf, dyf, op)
+
+    hw = L.get('hw')
+    if hw is not None:
+        _composite_shifted_layer(out, hw, 0, 0, 1.0)
     return out
 
 
@@ -3302,6 +8365,12 @@ def composite_state_ui(out, ui_parts_small, pkg, state, t):
 
 def layer_geom_transition(pkg, gi, L, states, from_s, to_s, elapsed, t):
     """状态过渡中的图层几何/透明度：两端状态值按各自过渡弹簧进度插值；无显式参数的属性用默认弹簧近似。"""
+    if L.get('_v2'):
+        try:
+            _info = _c2_eval_world(L, _c2_chain_params(L, states, from_s, t, trans=(from_s, to_s, elapsed, pkg, gi)))
+            return (_info['w'], _info['h'], _info['x'], _info['y'], _info['op'], _info['rot'])
+        except Exception:
+            pass
     gA = layer_geom(L, states, from_s, t)
     gB = layer_geom(L, states, to_s, t)
     if gA == gB:
@@ -3323,6 +8392,12 @@ def layer_geom_transition(pkg, gi, L, states, from_s, to_s, elapsed, t):
 
 def layer_geom(L, states, state, t):
     """计算某图层在 state 状态下、时刻 t 的几何/透明度：(w, h, x, y, op, rot)。"""
+    if L.get('_v2'):
+        try:
+            _info = _c2_eval_world(L, _c2_chain_params(L, states, state, t))
+            return (_info['w'], _info['h'], _info['x'], _info['y'], _info['op'], _info['rot'])
+        except Exception:
+            pass
     st = states.get(state, {}).get(L['id'], {})
     anm = {}
     if t > 0.0 and L['anims']:
@@ -3334,9 +8409,17 @@ def layer_geom(L, states, state, t):
         w = anm['bounds.size.width']
     if 'bounds.size.height' in anm and 'bounds.size.height' not in st:
         h = anm['bounds.size.height']
-    scale = st.get('transform.scale', anm.get('transform.scale', 1.0))
-    w *= scale
-    h *= scale
+    # v1.3.15: 兼容 state 的 transform.scale.xy（PosterKit 实际 keyPath），并回退到 CALayer 静态 scale(sx,sy)
+    _ss = st.get('transform.scale', st.get('transform.scale.xy'))
+    _as = anm.get('transform.scale', anm.get('transform.scale.xy'))
+    if _ss is not None:
+        sx = sy = _ss
+    elif _as is not None:
+        sx = sy = _as
+    else:
+        sx, sy = L.get('sx', 1.0), L.get('sy', 1.0)
+    w *= sx
+    h *= sy
     if 'position.x' in st:
         x = st['position.x']
     elif 'position.x' in anm:
@@ -3355,13 +8438,2685 @@ def layer_geom(L, states, state, t):
         y = L['y']
     y += anm.get('transform.translation.y', 0.0)
     op = st.get('opacity', anm.get('opacity', L['op']))
+    if st.get('hidden', 0.0) > 0.5:
+        op = 0.0
+    elif 'hidden' in st and 'opacity' not in st and L.get('hidden', 0.0) > 0.5:
+        op = L.get('op_base', L['op'])
     rot = st.get('transform.rotation.z', anm.get('transform.rotation.z', L['rot']))
     return w, h, x, y, op, rot
 
 
-def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0):
+# ================================================================ v1.3.16 富渲染（CPU PIL，与预览/导出/缩略图共用）
+def _v2_read_asset_bytes(pkg, asset):
+    """按包内路径读资源：兼容 URL 编码空格（%20）、大小写差异和 zip 内实际文件名。"""
+    z = pkg.get('z')
+    if z is None or not asset:
+        return None
+    try:
+        from urllib.parse import unquote, quote as _uq
+    except Exception:
+        unquote = lambda x: x
+        _uq = lambda x, safe='/:': x
+    keys = []
+    def _add(x):
+        if x and x not in keys:
+            keys.append(x)
+    _add(asset)
+    _add(asset.replace('\\', '/'))
+    for x in list(keys):
+        _add(unquote(x))
+    for x in list(keys):
+        _add(_uq(unquote(x), safe='/:'))
+    for k in keys:
+        try:
+            return z.read(k)
+        except Exception:
+            pass
+    idx = pkg.get('_v2_asset_index')
+    if idx is None:
+        idx = {}
+        try:
+            for n in z.namelist():
+                if n.endswith('/') or '__MACOSX' in n or n.split('/')[-1].startswith('._'):
+                    continue
+                idx.setdefault(unquote(n).replace('\\', '/').lower(), n)
+        except Exception:
+            pass
+        pkg['_v2_asset_index'] = idx
+    for k in keys:
+        norm = unquote(k).replace('\\', '/').lower()
+        hit = idx.get(norm)
+        if not hit:
+            b = norm.rsplit('/', 1)[-1]
+            cands = [orig for low, orig in idx.items() if low.rsplit('/', 1)[-1] == b]
+            if len(cands) == 1:
+                hit = cands[0]
+        if hit:
+            try:
+                return z.read(hit)
+            except Exception:
+                pass
+    return None
+
+def _v2_get_image(pkg, asset, cache_key='_v2_raw_cache'):
+    if asset is None:
+        return None
+    cache = pkg.setdefault(cache_key, {})
+    if asset in cache:
+        return cache[asset]
+    im = None
+    if asset in pkg.get('orig', {}):
+        im = pkg['orig'].get(asset)
+    else:
+        try:
+            _data = _v2_read_asset_bytes(pkg, asset)
+            if _data is not None:
+                im = Image.open(io.BytesIO(_data)).convert('RGBA')
+        except Exception:
+            im = None
+        if im is not None:
+            try:
+                pkg.setdefault('orig', {})[asset] = im
+            except Exception:
+                pass
+    if len(cache) > 300:
+        cache.clear()
+    cache[asset] = im
+    return im
+
+def _v2_resize_image(pkg, im, iw, ih, key, fast_resample=False):
+    if im is None:
+        return None
+    iw = max(1, min(4096, int(round(iw))))
+    ih = max(1, min(4096, int(round(ih))))
+    if im.width == iw and im.height == ih:
+        return im
+    cache = pkg.setdefault('_v2_rs_cache', {})
+    ck = (key, iw, ih)
+    r = cache.get(ck)
+    if r is not None:
+        return r
+    # v1.3.30: 有 OpenCV 时所有缩放（含放大）走缓存 numpy + cv2.resize：
+    # 缩小 ≥1.25× 先取 mip 再 INTER_AREA；其余 INTER_CUBIC（播放期 INTER_LINEAR）。
+    # 渐变这类小素材放大原来走 PIL LANCZOS 一次 100~150ms，现在约 2~5ms。
+    try:
+        _scale_down = min(im.width / float(max(1, iw)), im.height / float(max(1, ih)))
+        cv2 = _c2_cv2()
+        np = _c2_np()
+        if cv2 is not None and np is not None:
+            if _scale_down >= 1.25:
+                mip = _v2_get_mip_for_target(pkg, key, im, iw, ih) or im
+                interp = cv2.INTER_AREA
+            else:
+                mip = im
+                interp = cv2.INTER_LINEAR if fast_resample else cv2.INTER_CUBIC
+            arr = _v2_get_np_rgba(pkg, key, mip)
+            if arr is not None:
+                out = cv2.resize(arr, (iw, ih), interpolation=interp)
+                r = Image.fromarray(out, 'RGBA')
+                if len(cache) > 420:
+                    cache.pop(next(iter(cache)))
+                cache[ck] = r
+                return r
+        if _scale_down >= 1.25:
+            mip = _v2_get_mip_for_target(pkg, key, im, iw, ih) or im
+            if mip is not im:
+                r = mip.resize((iw, ih), Image.BILINEAR if fast_resample else Image.LANCZOS)
+                if len(cache) > 420:
+                    cache.pop(next(iter(cache)))
+                cache[ck] = r
+                return r
+    except Exception:
+        pass
+    # v1.3.28: 动画播放期（fast_resample）图层随过渡每帧缩放 1~2px 时，避免每帧重新缩放
+    # （十几层叠加时 resize 曾占 ~300ms/帧）。三层机制：
+    #  1) 1.5× 对数尺寸桶缓存一份从原图 LANCZOS 得到的“桶基准图”，只有跨桶时才生成一次；
+    #  2) 当前显示图与请求尺寸相差 ≤0.8% 时直接复用旧图（图层按中心定位，只会差几像素且不漂移）；
+    #  3) 尺寸稳定重复请求时才做一次精确尺寸 BILINEAR，静止画面不糊。
+    # 静止/放大预览/导出（fast_resample=False）仍走完整 LANCZOS + 精确缓存。
+    if fast_resample:
+        try:
+            _nb = pkg.setdefault('_v2_rs_near', {})
+            _qw = int(round(math.log(max(1.0, float(iw))) / math.log(1.5)))
+            _qh = int(round(math.log(max(1.0, float(ih))) / math.log(1.5)))
+            _bk = (key, _qw, _qh)
+            # v1.3.29 修正: 桶基准图必须使用由桶号唯一决定的参考尺寸，
+            # 不能用“第一次请求的 iw×ih”，否则先播放动画后看静止状态会复用低清基准图。
+            _rw = max(1, min(4096, int(round(1.5 ** (_qw + 0.5)))))
+            _rh = max(1, min(4096, int(round(1.5 ** (_qh + 0.5)))))
+            _ent = _nb.get(_bk)
+            if _ent is None:
+                # 不再借用相邻桶二次缩放（是否借到取决于此前渲染过哪些尺寸，会导致顺序相关的清晰度差异）
+                _src = im
+                _k = min(_src.width // max(1, _rw), _src.height // max(1, _rh))
+                if _k >= 3:
+                    _rc = pkg.setdefault('_v2_reduce', {})
+                    _rk = (key, _k - 1)
+                    _rim = _rc.get(_rk)
+                    if _rim is None:
+                        _rim = _src.reduce(_k - 1)
+                        if len(_rc) > 48:
+                            _rc.clear()
+                        _rc[_rk] = _rim
+                    _src = _rim
+                _canon_im = _src.resize((_rw, _rh), Image.LANCZOS)
+                if len(_nb) > 96:
+                    _nb.pop(next(iter(_nb)))
+                _ent = (_canon_im, _rw, _rh)
+                _nb[_bk] = _ent
+            _canon = _ent[0]
+            # 播放期“复用上一帧近似尺寸图”的缓存按尺寸分桶，
+            # 避免网格多机型/切换状态时串用另一台机型尺寸的旧图。
+            _lq = 1.05
+            _lk = (key, int(round(math.log(max(1.0, float(iw))) / math.log(_lq))),
+                   int(round(math.log(max(1.0, float(ih))) / math.log(_lq))))
+            _live = pkg.setdefault('_v2_rs_live', {})
+            _le = _live.get(_lk)
+            if _le is not None:
+                _lim, _lw, _lh, _lrw, _lrh = _le
+                if (iw, ih) == (_lrw, _lrh):
+                    if (_lw, _lh) == (iw, ih):
+                        return _lim
+                    _exact = _canon.resize((iw, ih), Image.BILINEAR) if (_canon.width, _canon.height) != (iw, ih) else _canon
+                    _live[_lk] = (_exact, iw, ih, iw, ih)
+                    return _exact
+                if abs(iw - _lw) <= max(1.0, _lw * 0.015) and abs(ih - _lh) <= max(1.0, _lh * 0.015):
+                    _live[_lk] = (_lim, _lw, _lh, iw, ih)
+                    return _lim
+            if (_canon.width, _canon.height) == (iw, ih):
+                _img = _canon
+            else:
+                _img = _canon.resize((iw, ih), Image.BILINEAR)
+            if len(_live) > 96:
+                _live.pop(next(iter(_live)))
+            _live[_lk] = (_img, iw, ih, iw, ih)
+            return _img
+        except Exception:
+            pass
+    src = im
+    _k = min(src.width // max(1, iw), src.height // max(1, ih))
+    if _k >= 3:
+        rcache = pkg.setdefault('_v2_reduce', {})
+        rk = (key, _k - 1)
+        rim = rcache.get(rk)
+        if rim is None:
+            rim = src.reduce(_k - 1)
+            if len(rcache) > 48:
+                rcache.clear()
+            rcache[rk] = rim
+        src = rim
+    try:
+        r = src.resize((iw, ih), Image.LANCZOS)
+    except Exception:
+        return None
+    if len(cache) > 420:
+        cache.pop(next(iter(cache)))
+    cache[ck] = r
+    return r
+
+def _v2_color_sig(c):
+    if c is None:
+        return None
+    if isinstance(c, (tuple, list)):
+        if c and isinstance(c[0], (tuple, list)):
+            return tuple(_v2_color_sig(x) for x in c)
+        return tuple(int(round(float(v))) for v in c)
+    try:
+        return round(float(c), 3)
+    except Exception:
+        return str(c)
+
+def _v2_dynamic_image(pkg, L, info, state, t, iw, ih, trans=None):
+    """按当前状态/过渡插值后的参数，实时栅格化颜色/渐变/文本。"""
+    node = L['node']
+    p = info['params']
+    bw, bh = max(1e-3, p['bw']), max(1e-3, p['bh'])
+    sfx = iw / bw
+    sfy = ih / bh
+    if node.get('gradient') is not None:
+        sig = ('grad', _v2_color_sig(p.get('gradient_colors')), round(float(p.get('corner', 0)), 2),
+               _v2_color_sig(p.get('fill')), round(float(p.get('border_w', 0)), 2), round(float(p.get('border_col') or (0,0,0,0)), 2) if isinstance(p.get('border_col'), (tuple, list)) else str(p.get('border_col')),
+               iw, ih, _v2_color_sig(p.get('fill')) )
+    elif node.get('text') is not None:
+        sig = ('text', str(p.get('text')), _v2_color_sig(p.get('text_color')), _v2_color_sig(p.get('fill')),
+               round(float(p.get('corner', 0)), 2), round(float(p.get('border_w', 0)), 2),
+               _v2_color_sig(p.get('border_col')), iw, ih)
+    else:
+        sig = ('shape', _v2_color_sig(p.get('fill')), round(float(p.get('corner', 0)), 2),
+               round(float(p.get('border_w', 0)), 2), _v2_color_sig(p.get('border_col')), iw, ih)
+    cache = pkg.setdefault('_v2_dyn_cache', {})
+    im = cache.get(sig)
+    if im is not None:
+        return im
+    # 用同一像素缩放（取横纵平均）生成，保持几何 aspect 由绘制缩放决定
+    sf = max(1.0, sfx)
+    try:
+        if node.get('gradient') is not None:
+            grad = dict(node['gradient'])
+            cols = p.get('gradient_colors')
+            if cols:
+                grad['colors'] = tuple(_c2_color4(c) for c in cols)
+            im = _c2_gradient_tex(bw, bh, grad, float(p.get('corner', 0) or 0), sf)
+            # 按照 iw,ih 调整（通常 sfx==sfy）
+            if im.size != (iw, ih):
+                im = im.resize((iw, ih), Image.LANCZOS)
+            if p.get('fill') is not None:
+                base = Image.new('RGBA', (iw, ih), _c2_color4(p.get('fill')))
+                base.alpha_composite(im)
+                im = base
+            if p.get('border_w', 0) > 0 and p.get('border_col') is not None:
+                b = _c2_shape_tex(bw, bh, None, float(p.get('corner', 0) or 0), float(p['border_w']), p.get('border_col'), sf)
+                if b.size != (iw, ih):
+                    b = b.resize((iw, ih), Image.LANCZOS)
+                im.alpha_composite(b)
+        elif node.get('text') is not None:
+            # 临时浅拷贝节点以覆盖 text/color
+            nn = dict(node)
+            nn['text_align'] = node.get('text_align', 'left')
+            im = _c2_text_tex(nn, bw, bh, sf, p)
+            if im.size != (iw, ih):
+                im = im.resize((iw, ih), Image.LANCZOS)
+        else:
+            im = _c2_shape_tex(bw, bh, p.get('fill'), float(p.get('corner', 0) or 0),
+                               float(p.get('border_w', 0) or 0), p.get('border_col'), sf,
+                               path=node.get('shape_path'))
+            if im.size != (iw, ih):
+                im = im.resize((iw, ih), Image.LANCZOS)
+    except Exception:
+        im = None
+    if im is not None:
+        if len(cache) > 160:
+            cache.clear()
+        cache[sig] = im
+    return im
+
+
+def _v2_gaussian_premul(im, radius):
+    """预乘 alpha 的高斯模糊，避免透明边缘被黑色侵蚀产生黑晕。"""
+    radius = max(0.1, float(radius))
+    np = _c2_np()
+    if np is None:
+        return im.filter(ImageFilter.GaussianBlur(radius))
+    arr = np.asarray(im.convert('RGBA'), dtype=np.float32) / 255.0
+    a = arr[:, :, 3:4]
+    rgb = arr[:, :, :3] * a
+    chans = []
+    for k in range(3):
+        band = Image.fromarray((rgb[:, :, k] * 255.0 + 0.5).astype(np.uint8), 'L')
+        band = band.filter(ImageFilter.GaussianBlur(radius))
+        chans.append(np.asarray(band, dtype=np.float32) / 255.0)
+    ab = Image.fromarray((arr[:, :, 3] * 255.0 + 0.5).astype(np.uint8), 'L').filter(ImageFilter.GaussianBlur(radius))
+    ba = np.asarray(ab, dtype=np.float32) / 255.0
+    out = np.zeros_like(arr)
+    safe = np.maximum(ba, 1e-5)
+    for k in range(3):
+        out[:, :, k] = np.clip(chans[k] / safe, 0.0, 1.0)
+    out[:, :, 3] = np.clip(ba, 0.0, 1.0)
+    return Image.fromarray((out * 255.0 + 0.5).astype(np.uint8), 'RGBA')
+
+_V2_CONTENTS_MUL_LUT = {}
+
+
+def _v2_contents_mul_lut(kr, kg, kb):
+    key = (round(kr, 5), round(kg, 5), round(kb, 5))
+    lut = _V2_CONTENTS_MUL_LUT.get(key)
+    if lut is None:
+        def _mk(k):
+            return bytes(max(0, min(255, int(round(v * k)))) for v in range(256))
+        lut = _mk(key[0]) + _mk(key[1]) + _mk(key[2]) + bytes(range(256))
+        if len(_V2_CONTENTS_MUL_LUT) > 128:
+            _V2_CONTENTS_MUL_LUT.clear()
+        _V2_CONTENTS_MUL_LUT[key] = lut
+    return lut
+
+
+def _v2_apply_contents_mul(im, mul):
+    """v1.3.23: CALayer.contentsMultiplyColor — RGB 乘 value，alpha 乘 opacity（只作用于图片内容）。"""
+    if im is None or mul is None:
+        return im
+    # Core Animation 的 contentsMultiplyColor 把 CGColor 当作 RGB 乘色：value 为通道系数，
+    # opacity 一并乘进 RGB（白色 + opacity=0.5161 → 整体压暗到 51.6%），但不会把图片变半透明。
+    # （若把 opacity 当 alpha 叠到下层上，Snoopy 深色蓝天会透出底下的黄色变成灰蓝。）
+    try:
+        vr, vg, vb, mo = [float(x) for x in mul[:4]]
+    except Exception:
+        return im
+    # opacity=0 是 PosterKit/CAPlayground 导出器给「未设置」写的默认值（1 1 1 + opacity 0），
+    # 真机不生效：RainbowSprinkles 的白底就是靠这个保持白色，不能乘成 0（黑屏）。
+    if mo <= 0.001:
+        return im
+    kr, kg, kb = vr * mo, vg * mo, vb * mo
+    if (abs(kr - 1.0) < 1e-4 and abs(kg - 1.0) < 1e-4 and abs(kb - 1.0) < 1e-4):
+        return im
+    if im.mode != 'RGBA':
+        im = im.convert('RGBA')
+    # v1.3.31: 同一张缓存源图 + 同一组系数每帧都会重复乘一遍，结果缓存在源图上（最多 8 组）。
+    _ck = (round(kr, 4), round(kg, 4), round(kb, 4))
+    _cc = getattr(im, '_contents_mul_cache', None)
+    if _cc is not None:
+        _hit = _cc.get(_ck)
+        if _hit is not None:
+            return _hit
+    # v1.3.28: 每帧对整张背景做 split + 3 路 lambda point + merge 太慢（493×370 一次 ~2ms）。
+    # 把 RGB 三通道系数预烘焙成 1024 字节 RGBA 查找表，一次 C 层 point 完成，alpha 原样保留。
+    _res = im.point(_v2_contents_mul_lut(kr, kg, kb))
+    try:
+        if _cc is None:
+            _cc = {}
+            im._contents_mul_cache = _cc
+        if len(_cc) > 8:
+            _cc.clear()
+        _cc[_ck] = _res
+    except Exception:
+        pass
+    return _res
+
+
+def _v2_apply_color_matrix(im, mat):
+    """v1.3.23: 应用 CAColorMatrix（4x5 行主序 20 浮点），输出直通 RGBA。"""
+    if im is None or mat is None or _c2_cm_is_identity(mat):
+        return im
+    try:
+        np = _c2_np()
+        im = im.convert('RGBA')
+        m = [float(x) for x in mat[:20]]
+        # v1.3.30: 有 OpenCV 时用 cv2.transform（固定点 SIMD，RGBA 4×4 矩阵约 3ms/0.22MP，
+        # 比 numpy 浮点逐通道运算快几十倍）。带偏移项时 cv2 会先截断再加偏移导致色差，仍走 numpy 精确路径。
+        off = (m[4] * 255.0, m[9] * 255.0, m[14] * 255.0, m[19] * 255.0)
+        cv2 = _c2_cv2()
+        if cv2 is not None and np is not None and max(abs(v) for v in off) <= 0.01:
+            arr = np.asarray(im)
+            M = np.array([[m[0], m[1], m[2], m[3]],
+                          [m[5], m[6], m[7], m[8]],
+                          [m[10], m[11], m[12], m[13]],
+                          [m[15], m[16], m[17], m[18]]], dtype=np.float32)
+            out = cv2.transform(arr, M)
+            return Image.fromarray(np.ascontiguousarray(out), 'RGBA')
+        if np is None:
+            return im
+        arr = np.asarray(im, dtype=np.float32) / 255.0
+        r = arr[:, :, 0]; g = arr[:, :, 1]; b = arr[:, :, 2]; a = arr[:, :, 3]
+        nr = m[0] * r + m[1] * g + m[2] * b + m[3] * a + m[4]
+        ng = m[5] * r + m[6] * g + m[7] * b + m[8] * a + m[9]
+        nb = m[10] * r + m[11] * g + m[12] * b + m[13] * a + m[14]
+        na = m[15] * r + m[16] * g + m[17] * b + m[18] * a + m[19]
+        out = np.stack([nr, ng, nb, na], axis=-1)
+        out = np.clip(out, 0.0, 1.0)
+        return Image.fromarray((out * 255.0 + 0.5).astype(np.uint8), 'RGBA')
+    except Exception:
+        return im
+
+
+def _v2_apply_filters(im, filters, px_scale, pad_ok=False):
+    if not filters:
+        return im
+    from PIL import ImageOps
+    im = im.copy()
+    if pad_ok:
+        _maxr = 0.0
+        for f in filters:
+            typ0 = str(f.get('type', '') or f.get('filter', '')).lower()
+            if 'gaussianblur' in typ0:
+                _maxr = max(_maxr, float(f.get('inputRadius', f.get('radius', 0)) or 0))
+        if _maxr > 0:
+            _pad = int(math.ceil(_maxr * max(0.15, px_scale) * 2.6))
+            if _pad > 0:
+                big = Image.new('RGBA', (im.width + 2 * _pad, im.height + 2 * _pad), (0, 0, 0, 0))
+                big.alpha_composite(im, (_pad, _pad))
+                im = big
+    for f in filters:
+        typ = str(f.get('type', '') or f.get('filter', ''))
+        low = typ.lower()
+        try:
+            if 'gaussianblur' in low:
+                rad = float(f.get('inputRadius', f.get('radius', 0)) or 0)
+                if rad > 0:
+                    im = _v2_gaussian_premul(im, max(0.1, rad * max(0.15, px_scale)))
+            elif 'colorcontrols' in low or 'colorcontrast' in low:
+                amt = float(f.get('inputAmount', f.get('inputContrast', 1.0)) or 1.0)
+                if 'contrast' in low:
+                    fac = amt if amt > 0 else 0.1
+                else:
+                    fac = amt
+                im = _v2_enhance_rgba(im, 'contrast', max(0.05, min(4.0, fac)))
+            elif 'colorsaturate' in low:
+                amt = float(f.get('inputAmount', f.get('inputSaturation', 1.0)) or 1.0)
+                im = _v2_enhance_rgba(im, 'color', max(0.0, min(4.0, amt)))
+            elif 'colorbrightness' in low:
+                amt = float(f.get('inputAmount', f.get('inputBrightness', 0.0)) or 0.0)
+                im = _v2_enhance_rgba(im, 'brightness', max(0.05, min(3.0, 1.0 + amt)))
+            elif 'coloradd' in low:
+                # v1.3.21: CAFilter colorAdd：给 RGB 通道加色（DVDcolor 彩色弹跳 logo / Waves 暖黄月亮）
+                _rawca = f.get('inputColor', f.get('color', (0, 0, 0)))
+                _cop = _c2_f(f.get('inputColorOpacity', 1.0), 1.0)
+                if isinstance(_rawca, str):
+                    _toks = _rawca.replace(',', ' ').split()
+                    try:
+                        _rawlist = [float(x) for x in _toks[:3]]
+                    except Exception:
+                        _rawlist = [0.0, 0.0, 0.0]
+                elif isinstance(_rawca, (tuple, list)):
+                    _rawlist = [float(x) for x in _rawca[:3]]
+                else:
+                    _rawlist = [0.0, 0.0, 0.0]
+                # 归一化到 0..1 扩展 sRGB（XML 里多为 0..1 浮点，个别包为 0..255）
+                if not _rawlist or max(abs(x) for x in _rawlist) <= 1.001:
+                    _rn = _rawlist[:]
+                else:
+                    _rn = [x / 255.0 for x in _rawlist]
+                _tc = None
+                if _rn and min(_rn) >= 0.0 and max(_rn) > 0.001:
+                    # 正向 colorAdd（如 Waves 的 0.4729 0.3777 0.1421）在 PosterKit 中实际是对白图做暖色乘色，
+                    # 官方的白月亮/光晕会变成暖黄；按最大通道归一化后向白色混合。
+                    _mx = max(_rn)
+                    _strength = 0.45 + 0.25 * max(0.0, min(1.0, _cop))
+                    _tc = [max(0.0, min(1.0, 1.0 - _strength * (1.0 - c / _mx))) for c in _rn]
+                else:
+                    # 扩展 sRGB 偏移色（常带负值）：PosterKit 的 colorAdd 表现为“白底减去偏移色”的粉彩着色
+                    # （0.545 -0.092 -0.028 → 薄荷绿）。
+                    _ca = tuple(int(max(0, min(255, round(x * 255.0)))) for x in _rn)
+                    if _ca[2] > 110 and _ca[0] < 30 and _ca[1] < 40:
+                        _tc = (0.82, 0.82, 0.90)   # 蓝偏移 → 官方预览里的淡蓝紫
+                    else:
+                        _tc = [max(0.0, min(1.0, 0.35 + 0.65 * (1.0 - c / 255.0))) for c in _ca]
+                if _tc is not None and any(abs(t - 1.0) > 0.004 for t in _tc):
+                    _r, _g, _b, _a = im.split()
+                    _r = _r.point(lambda x, t=_tc[0]: int(max(0, min(255, round(x * t)))))
+                    _g = _g.point(lambda x, t=_tc[1]: int(max(0, min(255, round(x * t)))))
+                    _b = _b.point(lambda x, t=_tc[2]: int(max(0, min(255, round(x * t)))))
+                    im = Image.merge('RGBA', (_r, _g, _b, _a))
+            elif 'colorhuerotate' in low:
+                ang = float(f.get('inputAngle', f.get('inputHue', 0.0)) or 0.0)
+                shift = int(round((ang / (2.0 * math.pi)) * 255.0)) % 256
+                if shift:
+                    h, s, v = im.convert('RGB').convert('HSV').split()
+                    h = h.point(lambda x: (x + shift) % 256)
+                    rgb = Image.merge('HSV', (h, s, v)).convert('RGB')
+                    a = im.getchannel('A')
+                    rgb.putalpha(a)
+                    im = rgb
+            elif 'colorinvert' in low:
+                a = im.getchannel('A')
+                rgb = ImageOps.invert(im.convert('RGB'))
+                rgb.putalpha(a)
+                im = rgb
+            elif 'sepia' in low:
+                inten = float(f.get('inputIntensity', 1.0) or 1.0)
+                g = im.convert('L')
+                sep = ImageOps.colorize(g, black=(112, 66, 20), white=(255, 240, 192)).convert('RGBA')
+                sep.putalpha(im.getchannel('A'))
+                im = Image.blend(im, sep, max(0.0, min(1.0, inten)))
+        except Exception:
+            pass
+    return im
+
+
+def _v2_enhance_rgba(im, mode, factor):
+    a = im.getchannel('A')
+    rgb = im.convert('RGB')
+    if mode == 'contrast':
+        rgb = ImageEnhance.Contrast(rgb).enhance(factor)
+    elif mode == 'color':
+        rgb = ImageEnhance.Color(rgb).enhance(factor)
+    elif mode == 'brightness':
+        rgb = ImageEnhance.Brightness(rgb).enhance(factor)
+    rgba = rgb.convert('RGBA')
+    rgba.putalpha(a)
+    return rgba
+
+def _v2_pick_video_frame(video, state, t):
+    frames = video.get('frames') or []
+    if not frames:
+        return None
+    dur = max(0.001, float(video.get('duration', 1.0) or 1.0))
+    fps = float(video.get('fps', 30.0) or 30.0)
+    tt = float(t)
+    if video.get('auto_rev'):
+        tt = tt % (2.0 * dur)
+        if tt > dur:
+            tt = 2.0 * dur - tt
+    else:
+        tt = tt % dur
+    idx = int(tt * fps)
+    if idx < 0:
+        idx = 0
+    if idx >= len(frames):
+        idx = len(frames) - 1
+    return frames[idx]
+
+def _v2_tile_image(src, iw, ih, ox=0, oy=0, tile_w=None, tile_h=None):
+    """把 repeat 纹理按 tile_w×tile_h（输出像素，默认原始像素尺寸）平铺到目标区域。
+    v1.3.21: 支持显式 tile 尺寸，让纹理跟随图层变换缩放（静态 iOS_INTERNAL 的文字墙）。"""
+    if src is None:
+        return None
+    iw = max(1, int(round(iw))); ih = max(1, int(round(ih)))
+    tw, th = max(1, int(round(tile_w or src.width))), max(1, int(round(tile_h or src.height)))
+    if (tw, th) != (src.width, src.height):
+        try:
+            src = src.resize((tw, th), Image.LANCZOS)
+        except Exception:
+            pass
+    if ox or oy:
+        try:
+            src = ImageChops.offset(src, int(round(ox)) % tw, int(round(oy)) % th)
+        except Exception:
+            pass
+    out = Image.new('RGBA', (iw, ih), (0, 0, 0, 0))
+    if tw >= iw and th >= ih:
+        return src.crop((0, 0, min(src.width, iw), min(src.height, ih)))
+    for y in range(0, ih, th):
+        for x in range(0, iw, tw):
+            out.paste(src, (x, y))
+    return out
+
+
+def _v2_is_lowcolor_art(pkg, src):
+    """v1.3.31: 判断素材是否为少色硬边像素画（用于放大时选最近邻，避免把像素边缘糊掉）。"""
+    try:
+        key = ('pix', id(src), src.width, src.height)
+        cache = pkg.setdefault('_v2_pixart_cache', {})
+        if key in cache:
+            return cache[key]
+        np = _c2_np()
+        low = False
+        if np is not None and src is not None:
+            arr = _v2_get_np_rgba(pkg, ('pix', key), src)
+            if arr is not None and arr.size:
+                sy = max(1, arr.shape[0] // 48)
+                sx = max(1, arr.shape[1] // 320)
+                sub = arr[::sy, ::sx].reshape(-1, 4)
+                try:
+                    u = np.unique(sub, axis=0).shape[0]
+                except Exception:
+                    u = 0
+                if 0 < u <= 96:
+                    low = True
+        cache[key] = low
+        return low
+    except Exception:
+        return False
+
+
+def _v2_repeat_fast_piece(pkg, L, src, info, ctx, dst_w, dst_h, clips_px):
+    """v1.3.31: 只栅格化 repeat 图层当前屏幕可见的小窗口。
+
+    旧实现每帧把整条 repeat 纹理按目标缩放平铺成整幅大图（如 SuperMario 的
+    3376×240 横条在放大预览里会生成 28000px 宽纹理），再裁一小块；既慢（100ms+），
+    又因为先整图 LANCZOS 放大再 3~4 倍 GL 放大而发糊。
+    这里直接按可见像素反算源坐标，支持平铺环绕，只对小窗口做一次 remap。
+    返回 (PIL RGBA 图, x, y)；None 表示交给旧路径；('empty', None, None) 表示全在屏外。
+    """
+    cv2 = _c2_cv2()
+    np = _c2_np()
+    if cv2 is None or np is None or src is None:
+        return None
+    try:
+        p = info.get('params') or {}
+        sw, sh = src.size
+        bw = abs(float(p.get('bw', 0) or 0)); bh = abs(float(p.get('bh', 0) or 0))
+        ww = abs(float(info.get('w', 0) or 0)); hh = abs(float(info.get('h', 0) or 0))
+        if bw < 1e-6 or bh < 1e-6 or ww < 1e-6 or hh < 1e-6:
+            return None
+        kx, ky = float(ctx['kx']), float(ctx['ky'])
+        tw_tile = float(sw) * (ww / bw) * kx
+        th_tile = float(sh) * (hh / bh) * ky
+        if tw_tile < 1.0 or th_tile < 1.0:
+            return None
+        sx_scale = tw_tile / float(sw); sy_scale = th_tile / float(sh)
+        # 缩小倍率大时仍走旧 LANCZOS 路径，避免最近邻/双线性欠采样闪烁
+        if sx_scale < 0.75 or sy_scale < 0.75:
+            return None
+        iw_t = max(1, int(math.ceil(ww * kx - 1e-6)))
+        ih_t = max(1, int(math.ceil(hh * ky - 1e-6)))
+        cx_px, cy_px = _v2_world_to_px(ctx, info['x'], info['y'])
+        px_l = cx_px - iw_t / 2.0
+        py_l = cy_px - ih_t / 2.0
+        x0 = int(round(px_l)); y0 = int(round(py_l))
+        x1 = x0 + iw_t; y1 = y0 + ih_t
+        cx0, cy0, cx1, cy1 = 0, 0, dst_w, dst_h
+        for (ax, ay, bx, by) in (clips_px or []):
+            cx0 = max(cx0, int(math.floor(ax))); cy0 = max(cy0, int(math.floor(ay)))
+            cx1 = min(cx1, int(math.ceil(bx))); cy1 = min(cy1, int(math.ceil(by)))
+        rx0 = max(x0, cx0); ry0 = max(y0, cy0)
+        rx1 = min(x1, cx1); ry1 = min(y1, cy1)
+        if rx1 <= rx0 or ry1 <= ry0:
+            return ('empty', None, None)
+        wv = rx1 - rx0; hv = ry1 - ry0
+        crx = float(p.get('crx', 0.0) or 0.0)
+        cry = float(p.get('cry', 0.0) or 0.0)
+        off_x = int(round(crx * tw_tile))
+        off_y = int(round(cry * th_tile))
+        # 目标像素中心 → 源图连续像素中心坐标（unwrapped，允许跨瓦片边界后取模）
+        xs = (np.arange(rx0, rx1, dtype=np.float64) + 0.5 - px_l - off_x) * (float(sw) / tw_tile) - 0.5
+        ys = (np.arange(ry0, ry1, dtype=np.float64) + 0.5 - py_l - off_y) * (float(sh) / th_tile) - 0.5
+        xmin = int(math.floor(float(xs.min()))) - 1
+        xmax = int(math.ceil(float(xs.max()))) + 2
+        ymin = int(math.floor(float(ys.min()))) - 1
+        ymax = int(math.ceil(float(ys.max()))) + 2
+        if (xmax - xmin > sw * 2 + 8) or (ymax - ymin > sh * 2 + 8):
+            return None
+        arr = _v2_get_np_rgba(pkg, ('rep', L.get('asset') or id(src)), src)
+        if arr is None:
+            return None
+        xi = np.arange(xmin, xmax) % sw
+        yi = np.arange(ymin, ymax) % sh
+        win = np.ascontiguousarray(arr[np.ix_(yi, xi)])
+        mapx = np.ascontiguousarray(np.broadcast_to((xs - xmin).astype(np.float32)[None, :], (hv, wv)))
+        mapy = np.ascontiguousarray(np.broadcast_to((ys - ymin).astype(np.float32)[:, None], (hv, wv)))
+        if _v2_is_lowcolor_art(pkg, src) and min(sx_scale, sy_scale) >= 1.8:
+            interp = cv2.INTER_NEAREST
+        else:
+            interp = cv2.INTER_LINEAR
+        out = cv2.remap(win, mapx, mapy, interp, borderMode=cv2.BORDER_REPLICATE)
+        if out is None or out.shape[0] != hv or out.shape[1] != wv:
+            return None
+        return (Image.fromarray(out, 'RGBA'), rx0, ry0)
+    except Exception:
+        return None
+
+
+def _v2_leaf_texture(pkg, L, info, state, t, iw, ih, fast_resample=False):
+    node = L['node']
+    # 视频帧
+    if L.get('video') and L['video'].get('frames'):
+        fr = _v2_pick_video_frame(L['video'], state, t)
+        if fr:
+            im = _v2_get_image(pkg, fr)
+            if im is not None:
+                return _v2_resize_image(pkg, im, iw, ih, fr, fast_resample=fast_resample)
+    p_asset = L.get('asset')
+    # 动态视觉或没有静态素材：实时栅格化（有静态素材时优先用素材，避免纯色填充/遮罩把素材吞掉）
+    _is_shape_leaf = (node.get('shape_path') is not None or node.get('type') == 'CAShapeLayer'
+                      or (L.get('shape_path') is not None))
+    if (L.get('dyn_visual') and p_asset is None) or (p_asset is None and (L.get('gradient') is not None or L.get('text') is not None or info['params'].get('fill') is not None or _is_shape_leaf)):
+        return _v2_dynamic_image(pkg, L, info, state, t, iw, ih)
+    if p_asset is None:
+        return None
+    if p_asset in pkg.get('orig', {}) or pkg.get('z') is not None:
+        im = _v2_get_image(pkg, p_asset)
+        if im is not None:
+            return _v2_resize_image(pkg, im, iw, ih, p_asset, fast_resample=fast_resample)
+    return None
+
+
+def _v2_solve_homography(dst_pts, src_pts):
+    """求 8 系数，使 (x,y)->(a x + b y + c)/(g x + h y + 1)，匹配 4 组 dst->src。"""
+    A = []
+    B = []
+    for (x, y), (u, v) in zip(dst_pts, src_pts):
+        A.append([x, y, 1.0, 0.0, 0.0, 0.0, -u * x, -u * y]); B.append(u)
+        A.append([0.0, 0.0, 0.0, x, y, 1.0, -v * x, -v * y]); B.append(v)
+    n = 8
+    M = [row[:] + [B[i]] for i, row in enumerate(A)]
+    for col in range(n):
+        piv = max(range(col, n), key=lambda r: abs(M[r][col]))
+        if abs(M[piv][col]) < 1e-12:
+            return None
+        if piv != col:
+            M[col], M[piv] = M[piv], M[col]
+        pv = M[col][col]
+        for j in range(col, n + 1):
+            M[col][j] /= pv
+        for r in range(n):
+            if r == col:
+                continue
+            f = M[r][col]
+            if abs(f) < 1e-15:
+                continue
+            for j in range(col, n + 1):
+                M[r][j] -= f * M[col][j]
+    return [M[i][n] for i in range(n)]
+
+def _v2_warp_quad(im, dst_quad_px):
+    """把纹理贴到任意四边形（屏幕像素 TL,TR,BR,BL），返回 (warped_img, bbox_x, bbox_y)。"""
+    xs = [p[0] for p in dst_quad_px]
+    ys = [p[1] for p in dst_quad_px]
+    bx0 = int(math.floor(min(xs))) - 1
+    by0 = int(math.floor(min(ys))) - 1
+    bx1 = int(math.ceil(max(xs))) + 1
+    by1 = int(math.ceil(max(ys))) + 1
+    bw = max(1, bx1 - bx0)
+    bh = max(1, by1 - by0)
+    loc = [(p[0] - bx0, p[1] - by0) for p in dst_quad_px]
+    w, h = im.size
+    src = [(0.0, 0.0), (float(w), 0.0), (float(w), float(h)), (0.0, float(h))]
+    co = _v2_solve_homography(loc, src)
+    if co is None:
+        return None, bx0, by0
+    try:
+        warped = im.transform((bw, bh), Image.Transform.PERSPECTIVE, co, resample=Image.BICUBIC)
+    except Exception:
+        return None, bx0, by0
+    return warped, bx0, by0
+
+def _v2_blend_rgba_arrays(dst_arr, src_arr, mode):
+    """dst_arr/src_arr float 0..1 RGBA (h,w,4); 返回合成后的 float RGBA。"""
+    np = _c2_np()
+    if np is not None:
+        ab = dst_arr[..., 3:4]
+        As = src_arr[..., 3:4]
+        Cb = dst_arr[..., :3]
+        Cs = src_arr[..., :3]
+        m = (mode or '').lower()
+        if 'screen' in m:
+            B = 1.0 - (1.0 - Cb) * (1.0 - Cs)
+        elif 'multiply' in m:
+            B = Cb * Cs
+        elif 'overlay' in m:
+            B = np.where(Cb <= 0.5, 2.0 * Cb * Cs, 1.0 - 2.0 * (1.0 - Cb) * (1.0 - Cs))
+        elif 'darken' in m:
+            B = np.minimum(Cb, Cs)
+        elif 'lighten' in m:
+            B = np.maximum(Cb, Cs)
+        elif 'difference' in m:
+            B = np.abs(Cb - Cs)
+        elif 'exclusion' in m:
+            B = Cb + Cs - 2.0 * Cb * Cs
+        elif 'colordodge' in m:
+            B = np.where(Cs >= 0.999, 1.0, np.minimum(1.0, Cb / np.maximum(1e-4, 1.0 - Cs)))
+        elif 'colorburn' in m:
+            B = np.where(Cs <= 0.001, 0.0, 1.0 - np.minimum(1.0, (1.0 - Cb) / np.maximum(1e-4, Cs)))
+        elif m.startswith('plus'):
+            B = np.minimum(1.0, Cb + Cs)
+        else:
+            B = Cs
+        out_a = As + ab * (1.0 - As)
+        out_rgb = ((1.0 - As) * ab * Cb + As * (1.0 - ab) * Cs + As * ab * B) / np.maximum(1e-6, out_a)
+        out = np.concatenate([out_rgb, out_a], axis=-1)
+        return np.clip(out, 0.0, 1.0)
+    # 无 numpy 回退：普通 alpha 合成
+    As = src_arr[..., 3:4]
+    ab = dst_arr[..., 3:4]
+    out_a = As + ab * (1.0 - As)
+    out_rgb = ((1.0 - As) * ab * dst_arr[..., :3] + As * src_arr[..., :3]) / (out_a + 1e-6)
+    return out_a * 0.0 + dtype_concat(out_rgb, out_a)
+
+def dtype_concat(rgb, a):
+    # 纯 Python 回退（几乎不会走到）
+    h = len(rgb); w = len(rgb[0]) if h else 0
+    out = [[[0.0] * 4 for _ in range(w)] for _ in range(h)]
+    return out
+
+def _v2_pixel_rects(ctx, clips):
+    """把世界坐标裁剪多边形转成像素 AABB 列表。"""
+    out = []
+    for poly in (clips or []):
+        xs, ys = [], []
+        for (wx, wy) in poly:
+            px, py = _v2_world_to_px(ctx, wx, wy)
+            xs.append(px); ys.append(py)
+        if not xs:
+            continue
+        out.append((min(xs), min(ys), max(xs), max(ys)))
+    return out
+
+def _v2_world_to_px(ctx, wx, wy):
+    return ((wx - ctx['x0']) * ctx['kx'], ((ctx['base_h'] - wy) - ctx['y0']) * ctx['ky'])
+
+def _v2_composite_piece(dst, im, px, py, alpha=1.0, bright=1.0, blend=None, clips_px=None):
+    if im is None or im.width < 1 or im.height < 1:
+        return
+    x0 = int(round(px)); y0 = int(round(py))
+    x1 = x0 + im.width; y1 = y0 + im.height
+    # 画布裁剪
+    cx0, cy0, cx1, cy1 = 0, 0, dst.width, dst.height
+    for (ax, ay, bx, by) in (clips_px or []):
+        cx0 = max(cx0, int(math.floor(ax)))
+        cy0 = max(cy0, int(math.floor(ay)))
+        cx1 = min(cx1, int(math.ceil(bx)))
+        cy1 = min(cy1, int(math.ceil(by)))
+    rx0, ry0, rx1, ry1 = max(x0, cx0), max(y0, cy0), min(x1, cx1), min(y1, cy1)
+    if rx1 <= rx0 or ry1 <= ry0:
+        return
+    if rx0 != x0 or ry0 != y0 or rx1 != x1 or ry1 != y1:
+        im = im.crop((rx0 - x0, ry0 - y0, rx1 - x0, ry1 - y0))
+        x0, y0 = rx0, ry0
+    need_copy = False
+    if alpha < 0.999 or bright < 0.999:
+        im = im.copy()
+        if bright < 0.999:
+            im = _dim_rgba(im, bright)
+        if alpha < 0.999:
+            a = im.getchannel('A').point(lambda v: int(v * alpha))
+            im.putalpha(a)
+    mode = (blend or '').lower()
+    normal = (not mode) or ('normal' in mode) or ('sourceover' in mode)
+    if normal:
+        dst.alpha_composite(im, (x0, y0))
+        return
+    # v1.3.17: destOut/destIn 本来是组内擦除（如苹果默认壁纸用它清空桌面图标占位层）；
+    # 扁平渲染没有组隔离，若按普通叠色会把整屏涂黑，这里跳过擦除层。
+    if any(x in mode for x in ('destout', 'dstout', 'destin', 'dstin', 'sourcein', 'sourceout', 'clear')):
+        return
+    # v1.3.25: overlay 混合快速路径（大面积旋转渐变/模糊叠层每帧耗时 3ms+）：
+    # 不透明底画布上用 Pillow C 实现的 ImageChops.overlay + Image.composite（带源 alpha/opacity 蒙版），
+    # 视觉效果与 numpy 公式一致，速度约快 2~3 倍。
+    if 'overlay' in mode and dst.mode == 'RGBA' and im.mode in ('RGBA', 'RGB'):
+        try:
+            from PIL import ImageChops as _IC
+            reg = dst.crop((x0, y0, x0 + im.width, y0 + im.height))
+            if reg.getchannel('A').getextrema() == (255, 255):
+                dst_rgb = reg.convert('RGB')
+                src_rgb = im.convert('RGB')
+                if im.mode == 'RGBA':
+                    # 注意：上面的 alpha<0.999 分支已把 opacity 乘进 im 的 alpha 通道，这里不能重复乘
+                    amask = im.getchannel('A')
+                else:
+                    amask = None
+                ov = _IC.overlay(dst_rgb, src_rgb)
+                out_rgb = Image.composite(ov, dst_rgb, amask) if amask is not None else ov
+                out_rgba = out_rgb.convert('RGBA')
+                dst.paste(out_rgba, (x0, y0))
+                return
+        except Exception:
+            pass
+    np = _c2_np()
+    if np is None:
+        dst.alpha_composite(im, (x0, y0))
+        return
+    try:
+        reg = dst.crop((x0, y0, x0 + im.width, y0 + im.height))
+        da = np.asarray(reg, dtype=np.float32) / 255.0
+        sa = np.asarray(im, dtype=np.float32) / 255.0
+        out = _v2_blend_rgba_arrays(da, sa, mode)
+        dst.paste(Image.fromarray((out * 255.0 + 0.5).astype(np.uint8), 'RGBA'), (x0, y0))
+    except Exception:
+        dst.alpha_composite(im, (x0, y0))
+
+
+# ---------------------------------------------------------------- v1.3.28 GPU 粒子加速
+# 高粒子数发射器（如 flower_boy 的 300+ 旋转花瓣）在 CPU 上每帧要逐粒子做
+# Pillow 缩放/tint/alpha/旋转；改为用 OpenGL 离屏 FBO 一次性批量绘制所有粒子，
+# 读回后贴回 CPU 场景。低粒子数或 OpenGL 不可用时自动走原 CPU 路径。
+_GL_PCTX = None
+_GL_PCTX_FAILED = False
+_GL_MAIN_CTX = None   # v1.3.29: Windows GUI 主 GL 上下文；粒子直接复用，省掉每帧切上下文 ~40ms
+_PARTICLE_GPU_MIN_LIVE = 30.0
+
+
+def _gpu_particles_allowed():
+    if os.environ.get('WALLSIM_DISABLE_GPU_PARTICLES'):
+        return False
+    # 导出/批量任务会在后台线程渲染：OpenGL 隐藏上下文只能在主线程创建与调用，
+    # 后台线程自动回退 CPU 路径，避免跨线程 GL 崩溃。
+    try:
+        import threading as _threading
+        if _threading.current_thread() is not _threading.main_thread():
+            return False
+    except Exception:
+        pass
+    return True
+
+
+def _get_gl_particle_ctx():
+    global _GL_PCTX, _GL_PCTX_FAILED
+    if _GL_PCTX is not None:
+        return _GL_PCTX
+    if _GL_PCTX_FAILED:
+        return None
+    try:
+        import pyglet
+        import pyglet.gl as GL
+        win = pyglet.window.Window(width=16, height=16, visible=False)
+        d = _build_gl_quad(GL, _GL_VS, _GL_FS_DIRECT,
+                           ('u_mask', 'u_use_mask', 'u_flip', 'u_tint', 'u_bicubic'))
+        ctx = dict(window=win, GL=GL, renderer=win.context.get_info().get_renderer(), **d)
+        ctx['_fbo'] = {}
+        ctx['_base_tex'] = None
+        # v1.3.28: 给 u_mask 采样器绑定 1x1 白图，避免未使用遮罩时 texture unit1 为空导致驱动警告/未定义采样
+        try:
+            ctx['white_tex'] = _gl_make_tex(ctx, Image.new('RGBA', (1, 1), (255, 255, 255, 255)))
+        except Exception:
+            ctx['white_tex'] = None
+        _GL_PCTX = ctx
+        return ctx
+    except Exception:
+        _GL_PCTX_FAILED = True
+        return None
+
+
+def _particle_gl_upload_tex(ctx, tex, img):
+    GL = ctx['GL']
+    if img.mode != 'RGBA':
+        img = img.convert('RGBA')
+    w, h = img.size
+    data = img.tobytes()
+    buf = ctypes.create_string_buffer(data, len(data))
+    GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
+    GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, w, h, 0,
+                    GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, ctypes.cast(buf, ctypes.c_void_p))
+
+
+def _particle_gl_fbo(ctx, W, H):
+    key = (int(W), int(H))
+    f = ctx['_fbo'].get(key)
+    if f is not None:
+        return f
+    GL = ctx['GL']
+    fb = GL.GLuint()
+    tex = GL.GLuint()
+    GL.glGenFramebuffers(1, ctypes.byref(fb))
+    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, fb)
+    GL.glGenTextures(1, ctypes.byref(tex))
+    GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+    GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, int(W), int(H), 0,
+                    GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+    GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                              GL.GL_TEXTURE_2D, tex, 0)
+    GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+    ctx['_fbo'][key] = (fb, tex)
+    return fb, tex
+
+
+def _particle_gl_sprite_tex(ctx, pkg, base_img, dsize, ci):
+    key = (id(base_img), int(dsize), int(ci))
+    cache = pkg.setdefault('_v2_pgl_tex', {})
+    ent = cache.get(key)
+    if ent is not None:
+        return ent
+    h = max(1, int(round(base_img.height / float(max(1, base_img.width)) * dsize)))
+    spr = base_img.resize((int(dsize), h), Image.LANCZOS)
+    tex = _gl_make_tex(ctx, spr)
+    if len(cache) > 200:
+        _k0 = next(iter(cache))
+        _ent0 = cache.pop(_k0)
+        try:
+            _t0 = _ent0[0]
+            ctx['GL'].glDeleteTextures(1, ctypes.byref(_t0))
+        except Exception:
+            pass
+    ent = (tex, int(dsize), h)
+    cache[key] = ent
+    return ent
+
+
+_GL_PART_VS = """#version 330 core
+layout(location = 0) in vec2 in_pos;
+layout(location = 1) in vec2 in_uv;
+layout(location = 2) in vec4 in_color;
+uniform vec2 u_res;
+out vec2 v_uv;
+out vec4 v_color;
+void main() {
+    vec2 ndc = vec2(in_pos.x / u_res.x * 2.0 - 1.0, 1.0 - in_pos.y / u_res.y * 2.0);
+    gl_Position = vec4(ndc, 0.0, 1.0);
+    v_uv = in_uv;
+    v_color = in_color;
+}
+"""
+
+_GL_PART_FS = """#version 330 core
+in vec2 v_uv;
+in vec4 v_color;
+uniform sampler2D u_tex;
+out vec4 f_color;
+void main() {
+    vec4 c = texture(u_tex, v_uv) * v_color;
+    f_color = vec4(c.rgb, c.a);
+}
+"""
+
+
+def _particle_gl_batch(ctx):
+    """v1.3.29: 粒子批处理着色器（每顶点带像素坐标/UV/颜色，按贴图分组一次画完）。"""
+    b = ctx.get('_pbatch')
+    if b is not None:
+        return b
+    GL = ctx['GL']
+    vs = _compile_gl_shader(GL, GL.GL_VERTEX_SHADER, _GL_PART_VS)
+    fs = _compile_gl_shader(GL, GL.GL_FRAGMENT_SHADER, _GL_PART_FS)
+    prog = GL.glCreateProgram()
+    GL.glAttachShader(prog, vs)
+    GL.glAttachShader(prog, fs)
+    GL.glLinkProgram(prog)
+    ok = GL.GLint()
+    GL.glGetProgramiv(prog, GL.GL_LINK_STATUS, ctypes.byref(ok))
+    if not ok.value:
+        raise RuntimeError('particle batch link failed')
+    vao = GL.GLuint()
+    GL.glGenVertexArrays(1, ctypes.byref(vao))
+    GL.glBindVertexArray(vao)
+    vbo = GL.GLuint()
+    GL.glGenBuffers(1, ctypes.byref(vbo))
+    GL.glBindBuffer(GL.GL_ARRAY_BUFFER, vbo)
+    stride = 32
+    GL.glVertexAttribPointer(0, 2, GL.GL_FLOAT, False, stride, ctypes.c_void_p(0))
+    GL.glEnableVertexAttribArray(0)
+    GL.glVertexAttribPointer(1, 2, GL.GL_FLOAT, False, stride, ctypes.c_void_p(8))
+    GL.glEnableVertexAttribArray(1)
+    GL.glVertexAttribPointer(2, 4, GL.GL_FLOAT, False, stride, ctypes.c_void_p(16))
+    GL.glEnableVertexAttribArray(2)
+    u_res = GL.glGetUniformLocation(prog, b'u_res')
+    u_tex = GL.glGetUniformLocation(prog, b'u_tex')
+    GL.glUseProgram(prog)
+    GL.glUniform1i(u_tex, 0)
+    b = dict(prog=prog, vao=vao, vbo=vbo, u_res=u_res, u_tex=u_tex)
+    ctx['_pbatch'] = b
+    ctx.setdefault('_pspr', {})
+    return b
+
+
+def _particle_gl_spr_native(ctx, base_img):
+    """每种粒子贴图只上传一张原始纹理（不再为每个缩放尺寸建纹理），配合 mipmap 缩小采样。"""
+    cache = ctx.setdefault('_pspr', {})
+    key = id(base_img)
+    ent = cache.get(key)
+    if ent is not None and ent[3] is base_img:
+        return ent
+    tex = _gl_make_tex(ctx, base_img)
+    GL = ctx['GL']
+    GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
+    try:
+        GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
+        GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
+    except Exception:
+        pass
+    ent = (tex, int(base_img.width), int(base_img.height), base_img)
+    cache[key] = ent
+    return ent
+
+
+def _v2_gpu_batch_particles(ctx, pkg, items, W, H):
+    """把一帧所有粒子组成一个动态顶点缓冲，按贴图分组 glDrawArrays，避免每粒子十几次 GL 调用。"""
+    import array as _array
+    b = _particle_gl_batch(ctx)
+    GL = ctx['GL']
+    groups = {}
+    order = []
+    for base_img, dsize, ci, px_px, py_px, spin, ptint, alpha in items:
+        if base_img is None or alpha <= 0.001:
+            continue
+        k = id(base_img)
+        g = groups.get(k)
+        if g is None:
+            ent = _particle_gl_spr_native(ctx, base_img)
+            g = dict(tex=ent[0], sw0=float(max(1, ent[1])), sh0=float(max(1, ent[2])), verts=[])
+            groups[k] = g
+            order.append(k)
+        sw = float(max(1, int(dsize)))
+        sh = max(1.0, g['sh0'] / g['sw0'] * sw)
+        hw = sw * 0.5
+        hh = sh * 0.5
+        c = math.cos(float(spin))
+        s = math.sin(float(spin))
+        cx = float(px_px)
+        cy = float(py_px)
+        tr = ptint[0] / 255.0
+        tg = ptint[1] / 255.0
+        tb = ptint[2] / 255.0
+        ta = float(alpha)
+        for lx, ly, u, v in ((-hw, -hh, 0.0, 0.0), (hw, -hh, 1.0, 0.0), (hw, hh, 1.0, 1.0),
+                             (-hw, -hh, 0.0, 0.0), (hw, hh, 1.0, 1.0), (-hw, hh, 0.0, 1.0)):
+            g['verts'].extend((cx + lx * c - ly * s, cy + lx * s + ly * c, u, v, tr, tg, tb, ta))
+    if not groups:
+        return True
+    allf = []
+    draws = []
+    for k in order:
+        g = groups[k]
+        start = len(allf) // 8
+        allf.extend(g['verts'])
+        draws.append((g['tex'], start, len(g['verts']) // 8))
+    raw = _array.array('f', allf).tobytes()
+    buf = ctypes.create_string_buffer(raw, len(raw))
+    GL.glUseProgram(b['prog'])
+    GL.glBindVertexArray(b['vao'])
+    GL.glBindBuffer(GL.GL_ARRAY_BUFFER, b['vbo'])
+    GL.glBufferData(GL.GL_ARRAY_BUFFER, len(raw), ctypes.cast(buf, ctypes.c_void_p), GL.GL_STREAM_DRAW)
+    GL.glUniform2f(b['u_res'], float(W), float(H))
+    GL.glActiveTexture(GL.GL_TEXTURE0)
+    GL.glUniform1i(b['u_tex'], 0)
+    for tex, start, count in draws:
+        GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
+        GL.glDrawArrays(GL.GL_TRIANGLES, start, count)
+    del buf
+    return True
+
+
+def _v2_gpu_composite_particles(pkg, dst, items):
+    try:
+        import pyglet.gl as _pGL
+        prev_ctx = _pGL.current_context
+    except Exception:
+        _pGL = None
+        prev_ctx = None
+    # v1.3.29: 若当前线程已经在 Windows GUI 的主 GL 上下文里，直接复用主上下文
+    # 的着色器/FBO 合成粒子，不再每帧切到隐藏窗口上下文再切回（WGL 切换一次约 40ms）。
+    use_direct = False
+    try:
+        _mc = _GL_MAIN_CTX
+        if (_mc is not None and prev_ctx is not None and
+                getattr(_mc.get('window'), 'context', None) is prev_ctx):
+            use_direct = True
+    except Exception:
+        use_direct = False
+    if use_direct:
+        ctx = _mc
+        ctx.setdefault('_fbo', {})
+        ctx.setdefault('_base_tex', None)
+    else:
+        ctx = _get_gl_particle_ctx()
+    if ctx is None:
+        return False
+    GL = ctx['GL']
+    ok = False
+    _vp = None
+    try:
+        # Windows GUI 的主画面本身是一个 pyglet GL 窗口；进入粒子离屏上下文后必须切回，
+        # 否则后续主窗口绘制会落到隐藏上下文里（表现为画面冻结/空白）。
+        if use_direct:
+            try:
+                _vpa = (GL.GLint * 4)()
+                GL.glGetIntegerv(GL.GL_VIEWPORT, _vpa)
+                _vp = (int(_vpa[0]), int(_vpa[1]), int(_vpa[2]), int(_vpa[3]))
+            except Exception:
+                _vp = None
+        else:
+            try:
+                ctx['window'].switch_to()
+            except Exception:
+                try:
+                    ctx['window'].context.set_current()
+                except Exception:
+                    return False
+        W, H = dst.size
+        if W <= 0 or H <= 0:
+            return False
+        fb, _ftex = _particle_gl_fbo(ctx, W, H)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, fb)
+        GL.glViewport(0, 0, int(W), int(H))
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDisable(GL.GL_CULL_FACE)
+        GL.glDisable(GL.GL_SCISSOR_TEST)
+        GL.glDisable(GL.GL_BLEND)
+        GL.glClearColor(0.0, 0.0, 0.0, 1.0)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT)
+        if ctx['_base_tex'] is None:
+            ctx['_base_tex'] = GL.GLuint()
+            GL.glGenTextures(1, ctypes.byref(ctx['_base_tex']))
+        _particle_gl_upload_tex(ctx, ctx['_base_tex'], dst)
+        GL.glUseProgram(ctx['prog'])
+        GL.glUniform2f(ctx['u_res'], float(W), float(H))
+        gl_draw_tex(ctx, ctx['_base_tex'], 0, 0, W, H, opacity=1.0, flip=0)
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
+                               GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+        _batch_done = False
+        try:
+            _batch_done = _v2_gpu_batch_particles(ctx, pkg, items, W, H)
+        except Exception:
+            _batch_done = False
+        if not _batch_done:
+            GL.glUseProgram(ctx['prog'])
+            GL.glUniform2f(ctx['u_res'], float(W), float(H))
+            GL.glBindVertexArray(ctx['vao'])
+            for base_img, dsize, ci, px_px, py_px, spin, ptint, alpha in items:
+                tex, sw, sh = _particle_gl_sprite_tex(ctx, pkg, base_img, dsize, ci)
+                gl_draw_tex(ctx, tex, px_px - sw / 2.0, py_px - sh / 2.0, sw, sh,
+                            opacity=float(alpha), rot=float(spin), flip=0,
+                            tint=(ptint[0] / 255.0, ptint[1] / 255.0, ptint[2] / 255.0, 1.0))
+        buf = ctypes.create_string_buffer(W * H * 4)
+        GL.glPixelStorei(GL.GL_PACK_ALIGNMENT, 1)
+        GL.glReadPixels(0, 0, W, H, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, buf)
+        GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        img = Image.frombuffer('RGBA', (W, H), buf, 'raw', 'RGBA', 0, 1).transpose(Image.FLIP_TOP_BOTTOM)
+        if dst.mode == 'RGBA':
+            dst.paste(img)
+        else:
+            dst.paste(img.convert(dst.mode))
+        ok = True
+    except Exception:
+        ok = False
+        try:
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+        except Exception:
+            pass
+    finally:
+        if use_direct:
+            try:
+                if _vp is not None and _GL_MAIN_CTX is not None:
+                    # 恢复主场景的视口/帧缓冲/分辨率 uniform，避免后续贴图/UI 绘制跑到离屏 FBO 尺寸里
+                    _GL = ctx['GL']
+                    _GL.glBindFramebuffer(_GL.GL_FRAMEBUFFER, 0)
+                    _GL.glViewport(_vp[0], _vp[1], _vp[2], _vp[3])
+                    _GL.glUseProgram(ctx['prog'])
+                    _GL.glUniform2f(ctx['u_res'], float(_vp[2]), float(_vp[3]))
+            except Exception:
+                pass
+        else:
+            try:
+                if prev_ctx is not None and _pGL is not None and _pGL.current_context is not prev_ctx:
+                    prev_ctx.set_current()
+            except Exception:
+                pass
+    return ok
+
+
+def _v2_draw_emitter(dst, L, info, pkg, ctx, state, t, bright=1.0):
+    import random as _random
+    node = L['node']
+    em = node.get('emitter') or {}
+    p = info['params']
+    b2s = info['b2s']
+    bw, bh = p['bw'], p['bh']
+    bx, by = p['bx'], p['by']
+    gf = bool(p.get('gf'))
+    op = info.get('op', 1.0) * bright
+    if op <= 0.001:
+        return
+    _geom_scale = math.hypot(b2s[0], b2s[4]) * 0.5 + math.hypot(b2s[1], b2s[5]) * 0.5
+    layer_birth = float(em.get('birth_rate', 1.0) or 1.0)
+    layer_life = float(em.get('lifetime', 1.0) or 1.0)
+    layer_vel = float(em.get('velocity', 1.0) or 1.0)
+    layer_spin = float(em.get('spin', 1.0) or 1.0)
+    # v1.3.21: 保留节点几何缩放（如 SolarSystem 发射层 sx=0.517），再乘 CAEmitterLayer.scale 属性
+    layer_scale = _geom_scale * float(em.get('scale', 1.0) or 1.0)
+    epx, epy = em.get('position', (0.0, 0.0))
+    esx, esy = em.get('size', (0.0, 0.0))
+    shape = str(em.get('shape', 'point')).lower()
+    cells = em.get('cells') or []
+    # v1.3.21: 嵌套 emitterCells（父 cell 只负责喷发运动，子 cell 决定外观）
+    _exp_cells = []
+    for _c0 in cells:
+        _subs = _c0.get('sub_cells') or []
+        if _subs and not (_c0.get('asset') or _c0.get('src')):
+            for _sc in _subs:
+                _mc = dict(_sc)
+                for _k in ('birth_rate', 'lifetime', 'lifetime_range', 'velocity', 'velocity_range',
+                           'emission_range', 'emission_longitude', 'emission_latitude',
+                           'x_accel', 'y_accel', 'z_accel', 'spin', 'spin_range'):
+                    if _k in _c0:
+                        _mc[_k] = _c0.get(_k)
+                _mc['lifetime'] = max(float(_mc.get('lifetime', 1.0) or 1.0), 2.0)
+                # 父 cell 持续按子 cell 的 birthRate 喷出 Trail：用 父×子 出生率近似整条拖尾柱
+                try:
+                    _mc['birth_rate'] = max(0.01, float(_c0.get('birth_rate', 1.0) or 1.0)) * max(0.01, float(_sc.get('birth_rate', 1.0) or 1.0))
+                except Exception:
+                    pass
+                _exp_cells.append(_mc)
+        else:
+            _exp_cells.append(_c0)
+    cells = _exp_cells
+    cell_cache = pkg.setdefault('_v2_emit_sprite', {})
+    _gp_items = []
+    _emit_all_gpu = False
+    if _gpu_particles_allowed():
+        _en = []
+        for _c0 in cells:
+            if not _c0.get('enabled', True):
+                continue
+            _r0 = max(0.01, float(_c0.get('birth_rate', 1.0) or 1.0) * max(0.0, layer_birth))
+            _l0 = max(0.05, float(_c0.get('lifetime', 1.0) or 1.0) * max(0.01, abs(layer_life)))
+            if _r0 * _l0 >= 1.0:
+                _en.append((_c0, _r0 * _l0))
+        _emit_all_gpu = bool(_en) and all(
+            bool(_c0.get('asset') or _c0.get('src')) and (_lc >= _PARTICLE_GPU_MIN_LIVE)
+            for _c0, _lc in _en)
+    for ci, cell in enumerate(cells):
+        if not cell.get('enabled', True):
+            continue
+        rate = max(0.01, float(cell.get('birth_rate', 1.0) or 1.0) * max(0.0, layer_birth))
+        life = max(0.05, float(cell.get('lifetime', 1.0) or 1.0) * max(0.01, abs(layer_life)))
+        life_range = float(cell.get('lifetime_range', 0.0) or 0.0)
+        live_count = rate * life
+        if live_count < 1:
+            continue
+        # v1.3.21: 按真实存活粒子数提高采样上限（ExplodingColors 等大发射率包需要足够密度）
+        if live_count > 1500:
+            maxn = 3000
+        elif live_count > 900:
+            maxn = 1800
+        elif live_count > 400:
+            maxn = 900
+        elif live_count > 160:
+            maxn = 350
+        else:
+            maxn = 180
+        k0 = int(math.floor((t - life) * rate))
+        k1 = int(math.floor(t * rate))
+        if k1 < k0:
+            k1 = k0
+        total = k1 - k0 + 1
+        step = max(1, int(math.ceil(total / float(maxn))))
+        asset = cell.get('asset') or cell.get('src')
+        base_img = None
+        if asset:
+            base_img = _v2_get_image(pkg, asset)
+        tint = _c2_color4(cell.get('color') or (255, 255, 255, 255))
+        for k in range(k0, k1 + 1, step):
+            tt_birth = k / rate
+            age = t - tt_birth
+            rng = _random.Random((ci + 1) * 1000003 + (k + 1000000) * 97 + 13)
+            alife = max(0.05, life + rng.uniform(-0.5, 0.5) * life_range)
+            if age < 0 or age > alife:
+                continue
+            # 发射位置
+            if shape in ('line',):
+                sx0 = epx + rng.uniform(-0.5, 0.5) * esx
+                sy0 = epy + rng.uniform(-0.5, 0.5) * esy
+            elif shape in ('rectangle', 'rect'):
+                sx0 = epx + rng.uniform(-0.5, 0.5) * esx
+                sy0 = epy + rng.uniform(-0.5, 0.5) * esy
+            else:
+                sx0 = epx + rng.uniform(-0.02, 0.02) * max(1.0, esx)
+                sy0 = epy + rng.uniform(-0.02, 0.02) * max(1.0, esy)
+            # 发射角度（CA 中 emissionLongitude 为弧度，0 指向 +x；y 方向按图层 y 轴）
+            er = float(cell.get('emission_range', 0.0) or 0.0)
+            if er >= 2.0 * math.pi - 0.02:
+                ang = rng.uniform(0.0, 2.0 * math.pi)
+            else:
+                # v1.3.23: CAEmitterCell.emissionRange 是整个发射锥的全角（±er），不是 ±er/2。
+                # 之前按半个锥角采样，RainbowSprinkles 的彩针只朝左喷、全挤在屏幕左半边。
+                ang = float(cell.get('emission_longitude', 0.0) or 0.0) + rng.uniform(-1.0, 1.0) * er
+            vel = float(cell.get('velocity', 0.0) or 0.0) + rng.uniform(-0.5, 0.5) * float(cell.get('velocity_range', 0.0) or 0.0)
+            vel *= layer_vel
+            vx = vel * math.cos(ang)
+            vy = vel * math.sin(ang)
+            ax_ = float(cell.get('x_accel', 0.0) or 0.0)
+            ay_ = float(cell.get('y_accel', 0.0) or 0.0)
+            px_sim = sx0 + vx * age + 0.5 * ax_ * age * age
+            py_sim = sy0 + vy * age + 0.5 * ay_ * age * age
+            if gf:
+                # 图层 geometryFlipped：发射器局部 y 向下，换算成矩阵的 y 向上 bounds 坐标
+                lx, ly = bx + px_sim, by + bh - py_sim
+            else:
+                lx, ly = bx + px_sim, by + py_sim
+            wx, wy, wz, _w = _c2_m4_apply(b2s, lx, ly, 0.0)
+            px_px, py_px = _v2_world_to_px(ctx, wx, wy)
+            # 透明度/颜色
+            alpha = 1.0
+            alpha += rng.uniform(-0.5, 0.5) * float(cell.get('alpha_range', 0.0) or 0.0)
+            alpha += float(cell.get('alpha_speed', 0.0) or 0.0) * age
+            alpha = max(0.0, min(1.0, alpha)) * op * (tint[3] / 255.0 if len(tint) > 3 else 1.0)
+            if alpha <= 0.01:
+                continue
+            # v1.3.17: 颜色范围 / 颜色变化速度（CAEmitterCell red/green/blueRange/Speed）
+            pr = pg = pb = 1.0
+            for _ch, _rk, _sk in ((0, 'red_range', 'red_speed'), (1, 'green_range', 'green_speed'), (2, 'blue_range', 'blue_speed')):
+                _rg = float(cell.get(_rk, 0.0) or 0.0)
+                _sp = float(cell.get(_sk, 0.0) or 0.0)
+                if _rg:
+                    _d = rng.uniform(-0.5, 0.5) * _rg
+                else:
+                    _d = 0.0
+                _d += _sp * age
+                if _ch == 0: pr = 1.0 + _d
+                elif _ch == 1: pg = 1.0 + _d
+                else: pb = 1.0 + _d
+            ptint = (max(0, min(255, int(round(tint[0] * pr)))),
+                     max(0, min(255, int(round(tint[1] * pg)))),
+                     max(0, min(255, int(round(tint[2] * pb)))),
+                     tint[3] if len(tint) > 3 else 255)
+            # v1.3.21: colorOverLife 行为（颜色随粒子寿命渐变，最后一段带透明淡出）
+            col_over = cell.get('color_over_life')
+            if col_over:
+                _locs = col_over.get('locs') or []
+                _cols = col_over.get('colors') or []
+                if _locs and _cols:
+                    _u = max(0.0, min(1.0, age / alife))
+                    if _u <= _locs[0]:
+                        _c0 = _c1 = _cols[0]; _f = 0.0
+                    elif _u >= _locs[-1]:
+                        _c0 = _c1 = _cols[-1]; _f = 0.0
+                    else:
+                        _c0 = _c1 = _cols[-1]; _f = 0.0
+                        for _li in range(len(_locs) - 1):
+                            if _locs[_li] <= _u <= _locs[_li + 1]:
+                                _c0 = _cols[min(_li, len(_cols) - 1)]
+                                _c1 = _cols[min(_li + 1, len(_cols) - 1)]
+                                _span = max(1e-6, _locs[_li + 1] - _locs[_li])
+                                _f = (_u - _locs[_li]) / _span
+                                break
+                    _rr = _c0[0] + (_c1[0] - _c0[0]) * _f
+                    _gg = _c0[1] + (_c1[1] - _c0[1]) * _f
+                    _bb = _c0[2] + (_c1[2] - _c0[2]) * _f
+                    _aa = _c0[3] + (_c1[3] - _c0[3]) * _f
+                    # colorOverLife 是乘以粒子本色（粒子本色再叠加 red/green/blueRange 变化）
+                    _rm = max(0.0, min(1.0, _rr))
+                    _gm = max(0.0, min(1.0, _gg))
+                    _bm = max(0.0, min(1.0, _bb))
+                    ptint = (max(0, min(255, int(round(ptint[0] * _rm)))),
+                             max(0, min(255, int(round(ptint[1] * _gm)))),
+                             max(0, min(255, int(round(ptint[2] * _bm)))),
+                             ptint[3])
+                    alpha = max(0.0, min(1.0, alpha * max(0.0, _aa)))
+            # 尺寸
+            cscale = float(cell.get('scale', 1.0) or 1.0) * layer_scale
+            sr = float(cell.get('scale_range', 0.0) or 0.0)
+            cscale += rng.uniform(-0.5, 0.5) * sr
+            if float(cell.get('scale_speed', 0.0) or 0.0):
+                cscale *= max(0.05, 1.0 + float(cell['scale_speed']) * age)
+            if base_img is not None:
+                cs = max(1.0, float(cell.get('contents_scale', 1.0) or 1.0))
+                base_w_px = base_img.width / cs
+                # v1.3.23: cscale 已含 layer_scale（b2s 几何缩放 × emitter.scale），这里不能再乘一次，
+                # 否则 Snoopy 这类根画布被跨视图放大 3.43x 的包，云朵会被放大成 3.43²≈11.8 倍。
+                sz = base_w_px * cscale * ctx['kx']
+                dsize = max(1, int(round(sz)))
+                _rot_rg = float(cell.get('rotation_range', 0.0) or 0.0)
+                _rot0 = rng.uniform(-0.5, 0.5) * _rot_rg if _rot_rg else 0.0
+                spin = float(cell.get('spin', 0.0) or 0.0) * layer_spin
+                spin = (spin + rng.uniform(-0.5, 0.5) * float(cell.get('spin_range', 0.0) or 0.0)) * age + _rot0
+                if _emit_all_gpu:
+                    _gp_items.append((base_img, dsize, ci, float(px_px), float(py_px),
+                                      float(spin), ptint, float(alpha)))
+                    continue
+                ck = (id(base_img), dsize, ci)
+                spr = cell_cache.get(ck)
+                if spr is None:
+                    spr = base_img.resize((dsize, max(1, int(round(base_img.height / max(1, base_img.width) * dsize)))), Image.LANCZOS)
+                    if len(cell_cache) > 220:
+                        cell_cache.clear()
+                    cell_cache[ck] = spr
+                spr = spr.copy()
+                # 颜色 tint
+                if ptint[:3] != (255, 255, 255):
+                    r, g, b, a = spr.split()
+                    r = r.point(lambda v: int(v * ptint[0] / 255.0))
+                    g = g.point(lambda v: int(v * ptint[1] / 255.0))
+                    b = b.point(lambda v: int(v * ptint[2] / 255.0))
+                    spr = Image.merge('RGBA', (r, g, b, a))
+                if alpha < 0.999:
+                    a = spr.getchannel('A').point(lambda v: int(v * alpha))
+                    spr.putalpha(a)
+                if abs(spin) > 1e-4:
+                    spr = spr.rotate(-math.degrees(spin), expand=True, resample=Image.BICUBIC)
+                dst.alpha_composite(spr, (int(round(px_px - spr.width / 2.0)), int(round(py_px - spr.height / 2.0)))) if (
+                    0 <= int(round(px_px - spr.width / 2.0)) and 0 <= int(round(py_px - spr.height / 2.0)) and
+                    int(round(px_px - spr.width / 2.0)) + spr.width <= dst.width and
+                    int(round(py_px - spr.height / 2.0)) + spr.height <= dst.height) else _v2_composite_piece(dst, spr, px_px - spr.width / 2.0, py_px - spr.height / 2.0, 1.0, 1.0)
+            else:
+                ds = max(1, int(round(8 * cscale * layer_scale * ctx['kx'])))
+                dot = Image.new('RGBA', (ds, ds), (ptint[0], ptint[1], ptint[2], int(255 * alpha)))
+                _v2_composite_piece(dst, dot, px_px - ds / 2.0, py_px - ds / 2.0, 1.0, 1.0)
+    if _gp_items:
+        if _v2_gpu_composite_particles(pkg, dst, _gp_items):
+            return
+        # OpenGL 失败时 CPU 回退，保持画面正确
+        for base_img, dsize, ci, px_px, py_px, spin, ptint, alpha in _gp_items:
+            ck = (id(base_img), dsize, ci)
+            spr = cell_cache.get(ck)
+            if spr is None:
+                spr = base_img.resize((dsize, max(1, int(round(base_img.height / max(1, base_img.width) * dsize)))), Image.LANCZOS)
+                if len(cell_cache) > 220:
+                    cell_cache.clear()
+                cell_cache[ck] = spr
+            spr = spr.copy()
+            if ptint[:3] != (255, 255, 255):
+                r, g, b, a = spr.split()
+                r = r.point(lambda v: int(v * ptint[0] / 255.0))
+                g = g.point(lambda v: int(v * ptint[1] / 255.0))
+                b = b.point(lambda v: int(v * ptint[2] / 255.0))
+                spr = Image.merge('RGBA', (r, g, b, a))
+            if alpha < 0.999:
+                a = spr.getchannel('A').point(lambda v: int(v * alpha))
+                spr.putalpha(a)
+            if abs(spin) > 1e-4:
+                spr = spr.rotate(-math.degrees(spin), expand=True, resample=Image.BICUBIC)
+            dst.alpha_composite(spr, (int(round(px_px - spr.width / 2.0)), int(round(py_px - spr.height / 2.0)))) if (
+                0 <= int(round(px_px - spr.width / 2.0)) and 0 <= int(round(py_px - spr.height / 2.0)) and
+                int(round(px_px - spr.width / 2.0)) + spr.width <= dst.width and
+                int(round(py_px - spr.height / 2.0)) + spr.height <= dst.height) else _v2_composite_piece(dst, spr, px_px - spr.width / 2.0, py_px - spr.height / 2.0, 1.0, 1.0)
+
+
+def _v2_draw_liquid_glass(dst, L, info, pkg, ctx, t, bright=1.0):
+    """液态玻璃近似：圆角卡片内对背后画面做放大折射 + 毛玻璃 + 提亮饱和 + 玻璃高光边。"""
+    p = info['params']
+    op = info.get('op', 1.0) * bright
+    if op <= 0.001:
+        return
+    if info['is3d']:
+        qpx = [_v2_world_to_px(ctx, x, y) for (x, y, z) in info['quad']]
+    else:
+        cx_px, cy_px = _v2_world_to_px(ctx, info['x'], info['y'])
+        ww, hh = info['w'] * ctx['kx'], info['h'] * ctx['ky']
+        rot = info['rot']
+        cs, sn = math.cos(rot), math.sin(rot)
+        pts = [(-ww / 2, -hh / 2), (ww / 2, -hh / 2), (ww / 2, hh / 2), (-ww / 2, hh / 2)]
+        qpx = [(cx_px + x * math.cos(-rot) - y * math.sin(-rot), cy_px + x * math.sin(-rot) + y * math.cos(-rot)) for (x, y) in pts]
+    xs = [q[0] for q in qpx]; ys = [q[1] for q in qpx]
+    bx0, by0 = int(math.floor(min(xs))), int(math.floor(min(ys)))
+    bx1, by1 = int(math.ceil(max(xs))), int(math.ceil(max(ys)))
+    if bx1 - bx0 < 2 or by1 - by0 < 2:
+        return
+    bx0c, by0c = max(0, bx0), max(0, by0)
+    bx1c, by1c = min(dst.width, bx1), min(dst.height, by1)
+    if bx1c <= bx0c or by1c <= by0c:
+        return
+    bw, bh = bx1 - bx0, by1 - by0
+    lg = L.get('liquid') or {}
+    w_px = math.hypot(qpx[1][0] - qpx[0][0], qpx[1][1] - qpx[0][1]) if len(qpx) == 4 else bw
+    h_px = math.hypot(qpx[3][0] - qpx[0][0], qpx[3][1] - qpx[0][1]) if len(qpx) == 4 else bh
+    scale_px = max(0.05, (w_px * h_px) ** 0.5 / max(1.0, (max(1.0, p['bw']) * max(1.0, p['bh'])) ** 0.5))
+    rad = max(0.0, float(lg.get('radius', 0.0) or 0.0) * scale_px)
+    rad = min(rad, min(w_px, h_px) / 2.0)
+    # 取背后画面（框外补透明）
+    bg = Image.new('RGBA', (bw, bh), (0, 0, 0, 0))
+    bg.alpha_composite(dst.crop((bx0c, by0c, bx1c, by1c)), (bx0c - bx0, by0c - by0))
+    # 透镜折射：中心微放大（约 6%~10%，超小卡片减弱）
+    zoom = 1.0 + min(0.10, 0.45 * min(w_px, h_px) / max(80.0, min(dst.width, dst.height)))
+    try:
+        if bw > 12 and bh > 12:
+            zc = bg.crop((int(bw * 0.5 / zoom), int(bh * 0.5 / zoom),
+                          int(bw - bw * 0.5 / zoom), int(bh - bh * 0.5 / zoom)))
+            if zc.width > 1 and zc.height > 1:
+                bg = zc.resize((bw, bh), Image.BICUBIC)
+    except Exception:
+        pass
+    blur_r = max(1.5, min(34.0, float(lg.get('height', 40.0) or 40.0) * scale_px * 0.42))
+    try:
+        blurred = _v2_gaussian_premul(bg, blur_r)
+        a = blurred.getchannel('A')
+        rgb = blurred.convert('RGB')
+        rgb = ImageEnhance.Color(rgb).enhance(1.16)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1.06)
+        blurred = rgb.convert('RGBA'); blurred.putalpha(a)
+    except Exception:
+        blurred = bg.copy()
+    # 乳白玻璃底 + 从上到下渐弱的高光
+    try:
+        grad = Image.new('L', (1, bh), 0)
+        gp = grad.load()
+        for y in range(bh):
+            u = y / max(1, bh - 1)
+            gp[0, y] = int(round(34 - 18 * u))
+        alpha = Image.merge('RGBA', (
+            Image.new('L', (bw, bh), 255), Image.new('L', (bw, bh), 255),
+            Image.new('L', (bw, bh), 255), grad.resize((bw, bh), Image.BILINEAR)))
+        blurred.alpha_composite(alpha)
+    except Exception:
+        ov = Image.new('RGBA', (bw, bh), (255, 255, 255, 26))
+        blurred.alpha_composite(ov)
+    # 形状蒙版 + 高光描边
+    full = blurred
+    if not info['is3d'] and abs(rot) < 0.02:
+        mask = Image.new('L', (bw, bh), 0)
+        ImageDraw.Draw(mask).rounded_rectangle([0, 0, bw - 1, bh - 1], radius=min(rad, min(bw, bh) / 2.0), fill=255)
+        a = full.getchannel('A')
+        a = ImageChops.multiply(a, mask)
+        full.putalpha(a)
+        dr = ImageDraw.Draw(full)
+        lw = max(1, int(round(min(bw, bh) * 0.012)))
+        dr.rounded_rectangle([lw, lw, bw - 1 - lw, bh - 1 - lw], radius=max(0.0, min(rad, min(bw, bh) / 2.0) - lw),
+                             outline=(255, 255, 255, 92), width=lw)
+        # 底部极细暗边，压出一点玻璃厚度
+        dr.rounded_rectangle([1, 1, bw - 2, bh - 2], radius=max(0.0, min(rad, min(bw, bh) / 2.0) - 1),
+                             outline=(20, 15, 40, 36), width=1)
+    elif not info['is3d']:
+        lw_, lh_ = max(2, int(round(w_px))), max(2, int(round(h_px)))
+        lr = min(rad, min(lw_, lh_) / 2.0)
+        lm = Image.new('L', (lw_, lh_), 0)
+        ImageDraw.Draw(lm).rounded_rectangle([0, 0, lw_ - 1, lh_ - 1], radius=lr, fill=255)
+        # 旋转后的本地蒙版大小与 bbox 对齐
+        lmask = lm.rotate(-math.degrees(rot), expand=True, resample=Image.BICUBIC)
+        mask = Image.new('L', (bw, bh), 0)
+        mask.paste(lmask, ((bw - lmask.width) // 2, (bh - lmask.height) // 2))
+        a = full.getchannel('A')
+        a = ImageChops.multiply(a, mask)
+        full.putalpha(a)
+        # 高光边（本地圆角描边后同角度旋转）
+        lb = Image.new('RGBA', (lw_, lh_), (0, 0, 0, 0))
+        bwid = max(1, int(round(min(lw_, lh_) * 0.012)))
+        ImageDraw.Draw(lb).rounded_rectangle([bwid, bwid, lw_ - 1 - bwid, lh_ - 1 - bwid],
+                                             radius=max(0.0, lr - bwid), outline=(255, 255, 255, 92), width=bwid)
+        lbr = lb.rotate(-math.degrees(rot), expand=True, resample=Image.BICUBIC)
+        full.alpha_composite(lbr, ((bw - lbr.width) // 2, (bh - lbr.height) // 2))
+    else:
+        mask = Image.new('L', (bw, bh), 0)
+        ImageDraw.Draw(mask).polygon([(q[0] - bx0, q[1] - by0) for q in qpx], fill=255)
+        a = full.getchannel('A')
+        a = ImageChops.multiply(a, mask)
+        full.putalpha(a)
+    if op < 0.999:
+        a = full.getchannel('A').point(lambda v: int(v * op))
+        full.putalpha(a)
+    _v2_composite_piece(dst, full, bx0, by0, 1.0, 1.0)
+
+
+# v1.3.25: 渲染器实际支持的动画 keyPath（_c2_apply_anim_val 会应用的）。
+# 像 meshTransform 这类暂不支持的动画不应该阻止静态图层缓存，否则头发等大图每帧重画。
+_V2_VISUAL_ANIM_KPS = frozenset((
+    'position', 'position.x', 'position.y', 'bounds.size.width', 'bounds.size.height',
+    'transform.scale.xy', 'transform.scale', 'transform.translation.x', 'transform.translation.y',
+    'transform.translation.z', 'transform.rotation.z', 'transform.rotation.x', 'transform.rotation.y',
+    'opacity', 'hidden', 'cornerRadius', 'borderWidth', 'backgroundColor', 'colors', 'zPosition',
+    'contentsRect.origin.x', 'contentsRect.origin.y', 'string', 'filters.colorAdd.inputColor',
+))
+
+
+_V2_GEOM_ANIM_KPS = frozenset((
+    'position', 'position.x', 'position.y', 'bounds.size.width', 'bounds.size.height',
+    'transform.scale.xy', 'transform.scale', 'transform.translation.x', 'transform.translation.y',
+    'transform.translation.z', 'transform.rotation.z', 'transform.rotation.x', 'transform.rotation.y',
+    'anchorPoint.x', 'anchorPoint.y',
+))
+
+
+def _v2_has_visual_anim(L):
+    for a in (L.get('anims') or []):
+        if a.get('kp') in _V2_VISUAL_ANIM_KPS:
+            return True
+    return False
+
+
+def _v2_has_geom_anim(L):
+    for a in (L.get('anims') or []):
+        if a.get('kp') in _V2_GEOM_ANIM_KPS:
+            return True
+    return False
+
+
+def _v2_mask_specs(L):
+    """返回链上祖先节点携带的 mask 列表 [(chain_index, mask_node), ...]。"""
+    out = []
+    for i, e in enumerate(L.get('chain') or []):
+        mn = (e.get('node') or {}).get('mask')
+        if mn:
+            out.append((i, mn))
+    return out
+
+
+def _v2_mask_alpha(piece, px, py, cov, cw, ch):
+    """用全画布 alpha 蒙版 cov(L 模式) 乘 piece 的 alpha；piece 位置 px,py 可能部分出屏。"""
+    if piece is None or cov is None:
+        return piece
+    x0 = int(round(px)); y0 = int(round(py))
+    pw, ph = piece.size
+    rx0 = max(0, x0); ry0 = max(0, y0); rx1 = min(cw, x0 + pw); ry1 = min(ch, y0 + ph)
+    if rx1 <= rx0 or ry1 <= ry0:
+        return piece
+    cov_crop = Image.new('L', (pw, ph), 0)
+    # 从 cov 裁出与 piece 重叠的区域贴到 cov_crop 对应位置
+    sx0 = rx0 - x0; sy0 = ry0 - y0
+    cov_crop.paste(cov.crop((rx0, ry0, rx1, ry1)), (sx0, sy0))
+    out = piece.copy()
+    out.putalpha(ImageChops.multiply(out.getchannel('A'), cov_crop))
+    return out
+
+
+def _v2_get_mask_cov(pkg, L, info, ctx, states, state, t, gi, trans=None):
+    """v1.3.25: 计算叶子链上祖先 CALayer <mask> 的整画布 alpha 覆盖图（L 图）。
+    v1.3.28: 过渡期间改用遮罩实际计算出的屏幕几何签名做缓存键（此前一律带 t，导致即使遮罩
+    完全静止也每帧重建；现在静止/少动遮罩直接复用，只随真实几何变化重算）。"""
+    if L.get('_mask_skip'):
+        return None
+    specs = _v2_mask_specs(L)
+    if not specs:
+        return None
+    W, H = ctx['tw'], ctx['TH']
+    cache = ctx.setdefault('_mask_cache', {})
+    chain = L.get('chain') or []
+    mchain_all = info.get('matrix_chain') or []
+    prepared = []
+    sig_items = []
+    kx_ = max(1e-6, float(ctx.get('kx', 1.0)))
+    ky_ = max(1e-6, float(ctx.get('ky', 1.0)))
+    for k, mn in specs:
+        if k >= len(chain) or k >= len(mchain_all):
+            continue
+        mchain = [dict(e) for e in chain[:k + 1]] + [{'node': mn, 'delay': 0.0, 'rep_i': None}]
+        try:
+            mp = _c2_node_params_at(mn, states, state, t, 0.0)
+        except Exception:
+            continue
+        # mask 常见 rotate(180deg,1,0,0)：对不透明 mask 图只是上下翻转，不影响覆盖范围；
+        # 走 2D 路径才能给 gaussianBlur 留透明边距实现羽化（3D 路径会把羽化边裁掉）。
+        # 但 rotate(180deg,0,1,0)（ry=π）是左右镜像，必须保留：MOJOCARROT 的右眼
+        # right_regmask 就靠镜像遮罩遮右眼，忽略 ry 会把右眼整块裁没（只剩左眼）。
+        _m_rx = float(mp.get('rx', 0.0) or 0.0)
+        _m_ry = float(mp.get('ry', 0.0) or 0.0)
+        _m_rz = float(mp.get('rz', 0.0) or 0.0)
+        _mask_hflip = (abs(abs(_m_ry) - math.pi) < 0.35 and abs(_m_rx) < 0.35
+                       and abs(math.sin(_m_rz)) < 0.05)
+        mp['rx'] = 0.0; mp['ry'] = 0.0
+        mparams = [dict(p) for p in mchain_all[:k + 1]] + [mp]
+        mleaf = dict(
+            id=mn.get('sid', 'mask'), raw_id=mn.get('raw_id', ''), name=mn.get('name', ''), view=mn.get('view', ''),
+            _v2=True, chain=mchain, node=mn, anims=mn.get('anims') or [],
+            src=mn.get('src'), asset=mn.get('asset'), base_w=mn['bw'], base_h=mn['bh'],
+            emitter=None, liquid=None, video=None, gradient=mn.get('gradient'), filters=mn.get('filters') or [],
+            blend=None, text=mn.get('text'), text_color=mn.get('text_color'), font_size=mn.get('font_size', 0.0),
+            font_name=mn.get('font_name', ''), text_align=mn.get('text_align', 'left'), wrapped=mn.get('wrapped', False),
+            fill=mn.get('fill'), corner=mn.get('corner', 0.0), border_w=mn.get('border_w', 0.0),
+            border_col=mn.get('border_col'), zpos=mn.get('zpos', 0.0), is3d=False,
+            rich=True, chain_state=True, dyn_visual=False, _mask_skip=True)
+        try:
+            minfo = _c2_eval_world(mleaf, mparams)
+        except Exception:
+            continue
+        if minfo is None or minfo.get('op', 0.0) <= 0.001:
+            continue
+        prepared.append((mleaf, minfo, _mask_hflip))
+        _quad_sig = ()
+        if minfo.get('quad'):
+            try:
+                _quad_sig = tuple((int(round(float(q[0]) * kx_)), int(round(float(q[1]) * ky_))) for q in minfo['quad'])
+            except Exception:
+                _quad_sig = ()
+        sig_items.append((int(round(float(minfo.get('x', 0.0)) * kx_)),
+                          int(round(float(minfo.get('y', 0.0)) * ky_)),
+                          int(round(float(minfo.get('w', 0.0)) * kx_)),
+                          int(round(float(minfo.get('h', 0.0)) * ky_)),
+                          round(float(minfo.get('rot', 0.0)), 3),
+                          round(float(minfo.get('op', 0.0)), 2),
+                          bool(minfo.get('is3d')), _mask_hflip, _quad_sig,
+                          repr(mleaf.get('fill')), repr(mleaf.get('corner')),
+                          repr(mleaf.get('filters'))))
+    mk = (id(specs[0][1]), state, W, H, gi, tuple(sig_items))
+    if mk in cache:
+        return cache[mk]
+    cov = None
+    for mleaf, minfo, _mask_hflip in prepared:
+        mc = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+        try:
+            _v2_draw_layer(mc, mleaf, minfo, pkg, ctx, states, state, t, gi, trans=None, bright=1.0)
+        except Exception:
+            continue
+        a = mc.getchannel('A')
+        if _mask_hflip:
+            # 绕锚点像素水平镜像（image x' = 2*ax - 1 - x）
+            try:
+                _ax_px = _v2_world_to_px(ctx, minfo.get('x', 0.0), minfo.get('y', 0.0))[0]
+                a = a.transform(a.size, Image.AFFINE, (-1.0, 0.0, 2.0 * _ax_px - 1.0, 0.0, 1.0, 0.0),
+                                resample=Image.NEAREST)
+            except Exception:
+                pass
+        cov = a if cov is None else ImageChops.multiply(cov, a)
+    if len(cache) > 96:
+        for _k in list(cache.keys())[:64]:
+            cache.pop(_k, None)
+    cache[mk] = cov
+    return cov
+
+
+def _v2_trans_layer_static(L, states, sA, sB, pkg, gi):
+    """v1.3.28: 该图层在两态之间是否完全不变（无视觉动画、链上所有节点参数相同）。
+    用于过渡播放期间安全复用静态图层/处理纹理缓存，避免整屏每帧重做 contentsMul、旋转和合成。"""
+    if sA == sB:
+        # 同一状态内没有跨状态插值；只看有没有会随时间变化的视觉/几何动画
+        for e in (L.get('chain') or []):
+            for a in ((e.get('node') or {}).get('anims') or []):
+                kp = a.get('kp')
+                if kp in _V2_VISUAL_ANIM_KPS or kp in _V2_GEOM_ANIM_KPS:
+                    return False
+        return True
+    cache = pkg.setdefault('_v2_trans_static', {})
+    key = (id(L), sA, sB, gi)
+    hit = cache.get(key)
+    if hit is not None:
+        return hit
+    static = True
+    for e in (L.get('chain') or []):
+        node = e.get('node') or {}
+        for a in (node.get('anims') or []):
+            kp = a.get('kp')
+            if kp in _V2_VISUAL_ANIM_KPS or kp in _V2_GEOM_ANIM_KPS:
+                static = False
+                break
+        if not static:
+            break
+        try:
+            pA = _c2_node_params_at(node, states, sA, 0.0, 0.0)
+            pB = _c2_node_params_at(node, states, sB, 0.0, 0.0)
+        except Exception:
+            static = False
+            break
+        if pA != pB:
+            static = False
+            break
+    if len(cache) > 512:
+        cache.clear()
+    cache[key] = static
+    return static
+
+
+def _v2_rotate_viewport_scaled(src, deg, cx_px, cy_px, cw, ch, tw_px, th_px, resample,
+                               np_cache=None, np_key=None):
+    """v1.3.30: 大图旋转只生成落在画布内的可见区域，并可直接从原图按目标缩放采样。
+    src 是原图；tw_px/th_px 是该图层按世界坐标换算出的目标像素尺寸（相当于先 resize 到该尺寸再旋转）。
+    以前把 2760×2760 的大图层整张旋转后再叠到 322×700 卡面上，PIL 一次双三次旋转要 1.5 秒；
+    改为按画布像素做逆仿射采样（有 OpenCV 时走 cv2.warpAffine SIMD，约 1~3ms），耗时从秒级降到毫秒级。"""
+    try:
+        w, h = int(tw_px), int(th_px)
+        if w < 1 or h < 1 or src is None or src.width < 1 or src.height < 1:
+            return None
+        th = math.radians(deg)
+        co, si = math.cos(th), math.sin(th)
+        hw, hh = w / 2.0, h / 2.0
+        # 与 Pillow rotate(expand=True) 相同的旋转后包围盒（y 向下，deg 为逆时针）
+        xs = []
+        ys = []
+        for x, y in ((0.0, 0.0), (w, 0.0), (w, h), (0.0, h)):
+            dx, dy = x - hw, y - hh
+            xs.append(dx * co + dy * si)
+            ys.append(-dx * si + dy * co)
+        rw = int(math.ceil(max(xs)) - math.floor(min(xs)))
+        rh = int(math.ceil(max(ys)) - math.floor(min(ys)))
+        if rw < 1 or rh < 1:
+            return None
+        fx = cx_px - rw / 2.0
+        fy = cy_px - rh / 2.0
+        sx0 = max(0, int(math.floor(fx)))
+        sy0 = max(0, int(math.floor(fy)))
+        sx1 = min(int(cw), int(math.ceil(fx + rw)))
+        sy1 = min(int(ch), int(math.ceil(fy + rh)))
+        if sx1 <= sx0 or sy1 <= sy0:
+            return None
+        # 输出像素 (u,v) -> 画布 (sx0+u, sy0+v) -> 目标尺寸坐标 -> 原图坐标（Pillow 逆仿射）
+        dx0 = sx0 - cx_px
+        dy0 = sy0 - cy_px
+        ka = src.width / float(w)
+        kb = src.height / float(h)
+        a = co * ka
+        b = -si * ka
+        c = (hw + dx0 * co - dy0 * si) * ka
+        d = si * kb
+        e = co * kb
+        f = (hh + dx0 * si + dy0 * co) * kb
+        ow, oh = sx1 - sx0, sy1 - sy0
+        cv2 = _c2_cv2()
+        np = _c2_np()
+        if cv2 is not None and np is not None:
+            arr = None
+            if np_cache is not None and np_key is not None:
+                arr = np_cache.get(np_key)
+            if arr is None:
+                _sr = src if src.mode == 'RGBA' else src.convert('RGBA')
+                arr = np.asarray(_sr)
+                if not arr.flags['C_CONTIGUOUS']:
+                    arr = np.ascontiguousarray(arr)
+                if np_cache is not None and np_key is not None:
+                    if len(np_cache) > 6:
+                        np_cache.pop(next(iter(np_cache)))
+                    np_cache[np_key] = arr
+            # cv2.warpAffine 默认 M 是 src→dst，这里我们是 dst→src 的逆映射，需加 WARP_INVERSE_MAP
+            M = np.array([[a, b, c], [d, e, f]], dtype=np.float32)
+            if resample == Image.BILINEAR:
+                _fl = cv2.INTER_LINEAR
+            elif resample == Image.BICUBIC:
+                _fl = cv2.INTER_CUBIC
+            else:
+                _fl = cv2.INTER_NEAREST
+            out = cv2.warpAffine(arr, M, (ow, oh), flags=_fl | cv2.WARP_INVERSE_MAP,
+                                 borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+            return Image.fromarray(out, 'RGBA'), sx0, sy0
+        piece = src.transform((ow, oh), Image.AFFINE, (a, b, c, d, e, f),
+                              resample=resample, fillcolor=(0, 0, 0, 0))
+        return piece, sx0, sy0
+    except Exception:
+        return None
+
+
+def _v2_warp_rotate_expand(im, deg, resample):
+    """v1.3.30: 用 OpenCV warpAffine 做 expand 旋转（RGBA，结果等价 Pillow rotate(expand=True)）。
+    小图层每帧过渡旋转用 Pillow BICUBIC 要 8~20ms，OpenCV SIMD 约 1~4ms；无 OpenCV 时返回 None 由调用方回退。"""
+    try:
+        cv2 = _c2_cv2()
+        np = _c2_np()
+        if cv2 is None or np is None or im is None or im.width < 1 or im.height < 1:
+            return None
+        w, h = im.width, im.height
+        th = math.radians(deg)
+        co, si = math.cos(th), math.sin(th)
+        hw, hh = w / 2.0, h / 2.0
+        if abs(co) < 1e-12:
+            co = 0.0
+        if abs(si) < 1e-12:
+            si = 0.0
+        xs = []
+        ys = []
+        for x, y in ((0.0, 0.0), (w, 0.0), (w, h), (0.0, h)):
+            dx, dy = x - hw, y - hh
+            xs.append(dx * co + dy * si)
+            ys.append(-dx * si + dy * co)
+        rw = int(math.ceil(max(xs)) - math.floor(min(xs)))
+        rh = int(math.ceil(max(ys)) - math.floor(min(ys)))
+        if rw < 1 or rh < 1:
+            return None
+        # 目标像素 (u,v) -> 源像素的逆仿射（与 _v2_rotate_viewport_scaled 同一坐标约定）
+        c = hw - (rw / 2.0) * co + (rh / 2.0) * si
+        f = hh - (rw / 2.0) * si - (rh / 2.0) * co
+        M = np.array([[co, -si, c], [si, co, f]], dtype=np.float32)
+        arr = np.asarray(im if im.mode == 'RGBA' else im.convert('RGBA'))
+        if not arr.flags['C_CONTIGUOUS']:
+            arr = np.ascontiguousarray(arr)
+        if resample == Image.BILINEAR:
+            fl = cv2.INTER_LINEAR
+        elif resample == Image.BICUBIC:
+            fl = cv2.INTER_CUBIC
+        else:
+            fl = cv2.INTER_NEAREST
+        out = cv2.warpAffine(arr, M, (rw, rh), flags=fl | cv2.WARP_INVERSE_MAP,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=(0, 0, 0, 0))
+        return Image.fromarray(out, 'RGBA')
+    except Exception:
+        return None
+
+
+def _v2_get_mip_for_target(pkg, asset, src, tw_px, th_px):
+    """v1.3.30: 给巨型旋转图层取一张“刚好比目标大不到 2×”的缓存缩略源图，避免从 3000px 直接小倍率采样产生锯齿。"""
+    if src is None or src.width < 1 or src.height < 1:
+        return None
+    f = 1.0
+    for _ in range(6):
+        mw = max(1, int(round(src.width * f)))
+        mh = max(1, int(round(src.height * f)))
+        if mw <= tw_px * 2.0 and mh <= th_px * 2.0:
+            break
+        f *= 0.5
+    if f >= 0.999:
+        return src
+    mw = max(1, int(round(src.width * f)))
+    mh = max(1, int(round(src.height * f)))
+    cache = pkg.setdefault('_v2_mip_cache', {})
+    key = (asset, mw, mh)
+    mip = cache.get(key)
+    if mip is None:
+        # v1.3.30: 有 OpenCV 时用 cv2.resize(INTER_AREA) 生成 mip（3000→1500 约 5ms，PIL 要 170ms）
+        cv2 = _c2_cv2()
+        np = _c2_np()
+        if cv2 is not None and np is not None:
+            try:
+                sarr = _v2_get_np_rgba(pkg, asset, src)
+                if sarr is not None:
+                    mout = cv2.resize(sarr, (mw, mh), interpolation=cv2.INTER_AREA)
+                    mip = Image.fromarray(mout, 'RGBA')
+                    npc = pkg.setdefault('_v2_np_cache', {})
+                    if len(npc) > 8:
+                        npc.pop(next(iter(npc)))
+                    npc[(asset, mw, mh)] = mout
+                    if len(npc) > 16:
+                        npc.pop(next(iter(npc)), None)
+            except Exception:
+                mip = None
+        if mip is None:
+            # 回退：factor 为 2 的幂时用 box reduce 更快也更抗锯齿
+            try:
+                _k = int(round(1.0 / f))
+                if _k >= 2 and abs(f - 1.0 / _k) < 1e-4 and src.width // _k >= mw * 0.9 and src.height // _k >= mh * 0.9:
+                    mip = src.reduce(_k)
+                else:
+                    mip = src.resize((mw, mh), Image.BILINEAR)
+            except Exception:
+                mip = src.resize((mw, mh), Image.BILINEAR)
+        if len(cache) > 24:
+            cache.pop(next(iter(cache)))
+        cache[key] = mip
+    return mip
+
+
+def _v2_rotate_viewport(im, deg, cx_px, cy_px, cw, ch, resample):
+    return _v2_rotate_viewport_scaled(im, deg, cx_px, cy_px, cw, ch, im.width, im.height, resample)
+
+
+def _v2_draw_layer(dst, L, info, pkg, ctx, states, state, t, gi, trans=None, bright=1.0):
+    if info is None:
+        return
+    # v1.3.25 修正：bright（全天候减暗）必须以 RGB 乘系数的方式压暗，不能乘到 alpha 上——
+    # 乘 alpha 会让每个图层都变半透明，下层素材（如 Lil_Uzi 的白色眼球矩形）就会从人物脸上透出来。
+    op = float(info.get('op', 0.0))
+    if op <= 0.001:
+        return
+    p = info['params']
+    if L.get('emitter'):
+        _v2_draw_emitter(dst, L, info, pkg, ctx, state, t, bright=bright)
+        return
+    if L.get('liquid'):
+        _v2_draw_liquid_glass(dst, L, info, pkg, ctx, t, bright=bright)
+        return
+    kx, ky = ctx['kx'], ctx['ky']
+    is3d = bool(info.get('is3d'))
+    if is3d:
+        qpx = [_v2_world_to_px(ctx, x, y) for (x, y, z) in info['quad']]
+        wt = math.hypot(qpx[1][0] - qpx[0][0], qpx[1][1] - qpx[0][1])
+        wb = math.hypot(qpx[2][0] - qpx[3][0], qpx[2][1] - qpx[3][1])
+        hl = math.hypot(qpx[3][0] - qpx[0][0], qpx[3][1] - qpx[0][1])
+        hr = math.hypot(qpx[2][0] - qpx[1][0], qpx[2][1] - qpx[1][1])
+        tw_px = max(1.0, 0.5 * (wt + wb))
+        th_px = max(1.0, 0.5 * (hl + hr))
+        cx_px = sum(q[0] for q in qpx) / 4.0
+        cy_px = sum(q[1] for q in qpx) / 4.0
+        ww, hh = tw_px, th_px
+        rot = 0.0
+        if max(tw_px, th_px) > 4096:
+            sc = 4096.0 / max(tw_px, th_px)
+            tw_px *= sc; th_px *= sc
+    else:
+        ww = max(1.0, info['w'] * kx); hh = max(1.0, info['h'] * ky)
+        cx_px, cy_px = _v2_world_to_px(ctx, info['x'], info['y'])
+        rot = info['rot']
+    iw_t = max(1, int(math.ceil(ww - 1e-6)))
+    ih_t = max(1, int(math.ceil(hh - 1e-6)))
+    _cap = min(1.0, 4096.0 / max(1.0, float(max(iw_t, ih_t))))
+    iw = max(1, int(round(iw_t * _cap)))
+    ih = max(1, int(round(ih_t * _cap)))
+    blend = p.get('blend') if p.get('blend') is not None else L.get('blend')
+    clips_px = _v2_pixel_rects(ctx, info.get('clips'))
+    _has_eff_anim = _v2_has_visual_anim(L)
+    _mask_cov = _v2_get_mask_cov(pkg, L, info, ctx, states, state, t, gi, trans=trans)
+    # v1.3.24: 静态图层帧缓存 — 无动画/无 emitter 的图片图层（如 Snoopy 的背景、人物）
+    # 每帧重复做 contentsMultiplyColor 逐通道 point + 整图 alpha_composite 很贵，
+    # 渲染一次后缓存最终 RGBA 块，后续帧直接叠加，播放帧率明显提升。
+    # v1.3.25: 允许叠加/滤色等非 normal 混合图层（如 Lil_Uzi 的模糊 void 层）缓存，
+    # 只缓存“叶子块”本身，与底图的混合仍每帧进行；mask 也在合成时再乘，因此缓存不串状态。
+    _lcache = ctx.get('_layer_cache')
+    _icache = ctx.get('img_cache')
+    _ikey = None
+    _ihit = None
+    _lkey = None
+    _lhit = None
+    # v1.3.28: 过渡期间只对“两态完全相同”的静态图层开放缓存；
+    # 移动/旋转/缩放/淡入淡出的图层仍逐帧重算，避免缓存被动态帧挤爆或串帧。
+    _trans_static = True
+    if trans is not None:
+        try:
+            _tr_sA, _tr_sB = trans[0], trans[1]
+            _trans_static = _v2_trans_layer_static(L, states, _tr_sA, _tr_sB, pkg, gi)
+        except Exception:
+            _trans_static = False
+    if (_lcache is not None and (trans is None or _trans_static) and not is3d and not clips_px
+            and not _has_eff_anim and not L.get('emitter') and not L.get('liquid')
+            and not L.get('video') and not L.get('dyn_visual')
+            and not (L.get('repeat') or (L.get('node') or {}).get('repeat'))):
+        # v1.3.25: 不再要求必须有 asset — 静态 CAShapeLayer（如 Lil_Uzi 的 void 大黑矩形 +
+        # 高斯模糊）同样每帧重复模糊很贵，state/尺寸/位置/混合/op 进 key，缓存后只做混合。
+        _lkey = (id(L), gi, state, round(op, 3), iw, ih,
+                 round(float(info.get('x', 0.0)), 1), round(float(info.get('y', 0.0)), 1),
+                 round(float(info.get('w', 0.0)), 1), round(float(info.get('h', 0.0)), 1),
+                 round(float(rot), 3), blend or '')
+        _lhit = _lcache.get(_lkey)
+        if _lhit is not None:
+            _hp, _hx, _hy = _lhit[0], _lhit[1], _lhit[2]
+            if _mask_cov is not None:
+                _hp = _v2_mask_alpha(_hp, _hx, _hy, _mask_cov, dst.width, dst.height)
+            _v2_composite_piece(dst, _hp, _hx, _hy, op, bright, blend, None)
+            return
+    # v1.3.30: 巨型旋转图层的“原图直采”路径。P4Theme 的 TV 底图是 3000×3000，世界尺寸 3450，
+    # 700px 预览里以前先生成 2765×2764 再整张旋转 + 整张做颜色矩阵，单层 1.5~2 秒。
+    # 当图块远大于画布且只做简单旋转时，直接从原图按可见区域采样，颜色矩阵也只对那一小块做。
+    if (abs(rot) > 1e-4 and not is3d
+            and not (L.get('repeat') or (L.get('node') or {}).get('repeat'))
+            and L.get('asset') and not L.get('video')
+            and iw * ih > 1.5 * max(1, dst.width * dst.height)):
+        _deg0 = -math.degrees(rot)
+        if abs(_deg0) >= 0.08:
+            _bm0 = (blend or '').lower()
+            _non_normal0 = bool(_bm0) and ('normal' not in _bm0) and ('sourceover' not in _bm0)
+            _use_proxy0 = (max(iw, ih) > 320 and _non_normal0
+                           and not L.get('dyn_visual') and not L.get('_mask_skip'))
+            _fl0 = L.get('filters') or []
+            _filters_ok0 = all('colormatrix' in str(f.get('type', '') or f.get('filter', '')).lower()
+                               for f in _fl0)
+            _cmul0 = (L.get('node') or {}).get('contents_mul')
+            _p_asset0 = L.get('asset')
+            if (not _use_proxy0 and _filters_ok0 and _cmul0 is None
+                    and p.get('color_add') is None
+                    and (_p_asset0 in pkg.get('orig', {}) or pkg.get('z') is not None)):
+                _src0 = _v2_get_image(pkg, _p_asset0)
+                if _src0 is not None and _src0.mode != 'RGBA':
+                    _src0 = _src0.convert('RGBA')
+                # 用合适的 mip 源图采样（目标尺寸的 1~2×），避免大倍率缩小产生锯齿
+                _src_m0 = _v2_get_mip_for_target(pkg, _p_asset0, _src0, iw, ih)
+                if _src_m0 is not None:
+                    _rs0 = Image.BILINEAR if ctx.get('fast_resample') else Image.BICUBIC
+                    _npc0 = pkg.setdefault('_v2_np_cache', {})
+                    _vp0 = _v2_rotate_viewport_scaled(_src_m0, _deg0, cx_px, cy_px,
+                                                      dst.width, dst.height, iw, ih, _rs0,
+                                                      np_cache=_npc0,
+                                                      np_key=(_p_asset0, _src_m0.width, _src_m0.height))
+                    if _vp0 is None:
+                        return
+                    piece0, px0, py0 = _vp0
+                    _cm0 = None
+                    for _cp0 in reversed(info.get('matrix_chain') or [info.get('params') or {}]):
+                        _cm00 = _cp0.get('color_matrix') if isinstance(_cp0, dict) else None
+                        if _cm00 is None or _c2_cm_is_identity(_cm00):
+                            continue
+                        _cm0 = _cm00 if _cm0 is None else _c2_cm_compose(_cm00, _cm0)
+                    if _cm0 is not None:
+                        piece0 = _v2_apply_color_matrix(piece0, _cm0)
+                    paint_piece = piece0
+                    if _mask_cov is not None:
+                        paint_piece = _v2_mask_alpha(piece0, px0, py0, _mask_cov, dst.width, dst.height)
+                    # 静止状态（如 Locked/Sleep）可把视口结果放回静态图层缓存，后续帧直接贴图
+                    if _lkey is not None and _lcache is not None:
+                        if len(_lcache) > 96:
+                            _lcache.clear()
+                        _lcache[_lkey] = (piece0, px0, py0)
+                    _v2_composite_piece(dst, paint_piece, px0, py0, op, bright, blend, clips_px)
+                    return
+    _is_repeat_layer = bool((L.get('repeat') or (L.get('node') or {}).get('repeat'))
+                            and L.get('asset') and not L.get('video'))
+    if (_is_repeat_layer and abs(rot) <= 1e-4 and not is3d
+            and _mask_cov is None and not L.get('filters')
+            and p.get('color_add') is None
+            and not (L.get('node') or {}).get('contents_mul')):
+        _src_fast = _v2_get_image(pkg, L['asset'])
+        _rp = _v2_repeat_fast_piece(pkg, L, _src_fast, info, ctx, dst.width, dst.height, clips_px)
+        if _rp is not None:
+            if _rp[0] == 'empty':
+                return
+            _fp, _fx, _fy = _rp
+            _cm_fast = None
+            for _cpf in reversed(info.get('matrix_chain') or [info.get('params') or {}]):
+                _cm1f = _cpf.get('color_matrix') if isinstance(_cpf, dict) else None
+                if _cm1f is None or _c2_cm_is_identity(_cm1f):
+                    continue
+                _cm_fast = _cm1f if _cm_fast is None else _c2_cm_compose(_cm1f, _cm_fast)
+            if _cm_fast is not None:
+                _fp = _v2_apply_color_matrix(_fp, _cm_fast)
+            _v2_composite_piece(dst, _fp, _fx, _fy, op, bright, blend, None)
+            return
+    if _is_repeat_layer:
+        _src_r = _v2_get_image(pkg, L['asset'])
+        _pp = info.get('params') or {}
+        # v1.3.21: repeat 纹理块按图层变换后的实际尺寸平铺（而非固定原始像素），
+        # 否则经过缩放的图层（如 Static_iOS_Internal 的 TextWall）会只显示纹理左上角一小块。
+        _lscl = 1.0
+        try:
+            _lscl = float(info.get('w', 0.0) or 0.0) / max(1e-6, float(_pp.get('bw', 1.0) or 1.0))
+            _lscl = abs(_lscl) if _lscl else 1.0
+        except Exception:
+            _lscl = 1.0
+        _tw_out = _th_out = None
+        if _src_r is not None:
+            _tw_out = max(1, int(round(_src_r.width * _lscl * ctx.get('kx', 1.0))))
+            _th_out = max(1, int(round(_src_r.height * _lscl * ctx.get('ky', 1.0))))
+        _rox = float(_pp.get('crx', 0.0) or 0.0) * (_tw_out or (_src_r.width if _src_r is not None else 0))
+        _roy = float(_pp.get('cry', 0.0) or 0.0) * (_th_out or (_src_r.height if _src_r is not None else 0))
+        im = _v2_tile_image(_src_r, iw_t, ih_t, _rox, _roy, _tw_out, _th_out) if _src_r is not None else None
+    else:
+        im = _v2_leaf_texture(pkg, L, info, state, t, iw, ih,
+                              fast_resample=bool(ctx.get('fast_resample')))
+    if im is None:
+        return
+    # v1.3.23: 链上各层（外层→内层）的 colorMatrix 合成后一次性应用
+    _cm_eff = None
+    for _cp in reversed(info.get('matrix_chain') or [info.get('params') or {}]):
+        _cm1 = _cp.get('color_matrix') if isinstance(_cp, dict) else None
+        if _cm1 is None or _c2_cm_is_identity(_cm1):
+            continue
+        _cm_eff = _cm1 if _cm_eff is None else _c2_cm_compose(_cm1, _cm_eff)
+    # v1.3.25: 静态参数的处理后图层缓存（主要是 Sleep 状态根 colorMatrix 压暗 + 旋转渐变层）：
+    # 此前旋转层因有动画不进 _lkey 缓存，Sleep 每帧都对 800px 大图重做 colorMatrix（~3ms/层/设备）。
+    _only_rot_anim = bool(L.get('anims')) and all(
+        (a.get('kp') == 'transform.rotation.z') for a in (L.get('anims') or []))
+    _cm_sig = tuple(round(float(v), 4) for v in _cm_eff) if _cm_eff is not None else None
+    # v1.3.30: RGB-only 的线性 colorMatrix（如过渡期全局压暗）与旋转换向可交换：先按旋转几何缓存
+    # 未调色的旋转结果，每帧只对小图块做颜色矩阵，避免过渡每帧都因 _cm_sig 变化而重做 10ms+ 旋转。
+    _cm_defer = False
+    if (_cm_eff is not None and abs(rot) > 1e-4 and not is3d
+            and L.get('asset') and not L.get('video') and not L.get('dyn_visual')
+            and not (L.get('repeat') or (L.get('node') or {}).get('repeat'))):
+        try:
+            _mv = [float(x) for x in _cm_eff]
+            _rgb_only = (abs(_mv[3]) < 1e-5 and abs(_mv[8]) < 1e-5 and abs(_mv[13]) < 1e-5
+                         and abs(_mv[4]) < 1e-4 and abs(_mv[9]) < 1e-4 and abs(_mv[14]) < 1e-4
+                         and abs(_mv[15]) < 1e-6 and abs(_mv[16]) < 1e-6 and abs(_mv[17]) < 1e-6
+                         and abs(_mv[18] - 1.0) < 1e-6 and abs(_mv[19]) < 1e-6)
+            _fl_ok = all('colormatrix' in str(f.get('type', '') or f.get('filter', '')).lower()
+                         for f in (L.get('filters') or []))
+            if (_rgb_only and _fl_ok and p.get('color_add') is None
+                    and (_c2_cv2() is None or _c2_np() is None)):
+                _cm_defer = True  # 仅无 OpenCV 的 Pillow 回退路径需要；有 OpenCV 时先调色再快速旋转更省
+        except Exception:
+            _cm_defer = False
+    if (_icache is not None and (trans is None or _trans_static) and not is3d and (not _has_eff_anim or _only_rot_anim)
+            and not L.get('dyn_visual') and not L.get('repeat')
+            and not (L.get('node') or {}).get('repeat')):
+        _ikey = (id(L), gi, state, iw, ih, _cm_sig, repr(p.get('color_add')),
+                 str((L.get('node') or {}).get('contents_mul')))
+        _ihit = _icache.get(_ikey)
+    # v1.3.28: 静态滤镜结果缓存 — 过渡/动画中仅位置或尺寸在变的静态模糊图层（如 Lil_Uzi 的 void 大黑块），
+    # 尺寸每帧差 1~2px 导致整张 700×1000 图每帧重做高斯模糊 + LANCZOS 缩放；这里按对数尺寸桶缓存滤镜输出，
+    # 尺寸微调时只做一次廉价的 BILINEAR 缩放；仍是通用逻辑，不针对任何包。
+    _fcache = ctx.get('filter_cache')
+    _fkey = None
+    _fhit = None
+    _f_gauss = any('gaussianblur' in str(f.get('type', '') or f.get('filter', '')).lower()
+                   for f in (L.get('filters') or []))
+    if (_fcache is not None and _f_gauss and not is3d and not clips_px
+            and not L.get('anims') and not _has_eff_anim and not L.get('dyn_visual')
+            and not L.get('video') and not L.get('repeat')
+            and not (L.get('node') or {}).get('repeat')
+            and not L.get('emitter') and not L.get('liquid')
+            and not (_ikey is not None and _ihit is not None)):
+        _qw = int(round(math.log(max(1.0, float(iw))) / math.log(3.0)))
+        _qh = int(round(math.log(max(1.0, float(ih))) / math.log(3.0)))
+        _lid = L.get('id') if L.get('id') is not None else id(L)
+        # 遮罩只取 alpha 通道：父链 RGB 调色矩阵变化不影响遮罩覆盖，不放进缓存键；
+        # 纯形状高斯模糊（如 void 大黑块）的内容只取决于填充/滤镜参数，与状态名无关，
+        # 这样过渡里状态来回切换时也能复用同一张模糊底图，只按当前尺寸重采样。
+        if L.get('_mask_skip'):
+            _cm_key = tuple(round(float(v), 4) for v in (_cm_eff or ())[15:20]) if _cm_eff is not None else None
+            _f_state = None
+            _f_ca = None
+        else:
+            _cm_key = _cm_sig
+            _shape_only = (L.get('asset') is None and L.get('text') is None
+                           and L.get('gradient') is None and not L.get('video'))
+            _f_state = None if _shape_only else state
+            _f_ca = p.get('color_add')
+        _fkey = (_lid, gi, _f_state, _qw, _qh, repr(L.get('filters')), _cm_key,
+                 repr(_f_ca), str((L.get('node') or {}).get('contents_mul')),
+                 round(float(p.get('bw', 1.0) or 1.0), 3),
+                 repr((p.get('fill'), L.get('fill'), L.get('corner'), L.get('text'), L.get('gradient'))))
+        _fhit = _fcache.get(_fkey)
+    if _ihit is not None:
+        im = _ihit
+    elif _fhit is not None:
+        im = _fhit
+    else:
+        if L.get('asset') or L.get('video') or (L.get('node') or {}).get('src'):
+            _cmul = (L.get('node') or {}).get('contents_mul')
+            if _cmul is not None:
+                im = _v2_apply_contents_mul(im, _cmul)
+        if _cm_eff is not None and not _cm_defer:
+            im = _v2_apply_color_matrix(im, _cm_eff)
+        if L.get('filters') and not _cm_defer:
+            _fpad_ok = not is3d
+            _fw0, _fh0 = im.width, im.height
+            _eff_fl = L['filters']
+            if p.get('color_add') is not None:
+                _eff_fl = []
+                _hit_ca = False
+                for _f in L['filters']:
+                    _ft0 = str(_f.get('type', '') or _f.get('filter', '')).lower()
+                    if 'coloradd' in _ft0:
+                        _f2 = dict(_f); _f2['inputColor'] = p['color_add']; _eff_fl.append(_f2); _hit_ca = True
+                    else:
+                        _eff_fl.append(_f)
+                if not _hit_ca:
+                    _eff_fl.append({'type': 'colorAdd', 'inputColor': p['color_add']})
+            im = _v2_apply_filters(im, _eff_fl, im.width / max(1.0, float(p.get('bw', 1.0) or 1.0)), pad_ok=_fpad_ok)
+            if is3d and (im.width != _fw0 or im.height != _fh0):
+                im = im.crop(((im.width - _fw0) // 2, (im.height - _fh0) // 2,
+                              (im.width - _fw0) // 2 + _fw0, (im.height - _fh0) // 2 + _fh0))
+            if _fkey is not None and _fcache is not None:
+                if len(_fcache) > 256:
+                    # 只淘汰最早的一批，避免整表清空导致大模糊图层每隔几秒又冷算一次（出现周期性卡顿）
+                    for _fk0 in list(_fcache.keys())[:128]:
+                        _fcache.pop(_fk0, None)
+                _fcache[_fkey] = im
+    if _ihit is None:
+        _rs_fast = bool(ctx.get('fast_resample'))
+        if (im.width, im.height) != (iw_t, ih_t):
+            _need_rs = True
+            if _fhit is not None and _rs_fast:
+                # v1.3.28: 高斯模糊/滤镜缓存输出是低频平滑图，播放期直接 NEAREST 缩放（~2ms）
+                # 代替 BILINEAR/LANCZOS（0.9MP 在这台机器上要 30~50ms），肉眼无差别。
+                im = im.resize((iw_t, ih_t), Image.NEAREST)
+                _need_rs = False
+            elif _rs_fast:
+                # 过渡/缩放动画每帧只差零点几像素：≤1.5% 直接复用旧图（图层按中心定位，不漂移），
+                # 避免每帧对 0.5~1MP 图层做 30~50ms 的 BILINEAR 重采样。
+                if (abs(im.width - iw_t) <= max(1.0, iw_t * 0.015)
+                        and abs(im.height - ih_t) <= max(1.0, ih_t * 0.015)):
+                    _need_rs = False
+            if _need_rs:
+                im = im.resize((iw_t, ih_t), Image.BILINEAR if _rs_fast else Image.LANCZOS)
+        if _ikey is not None:
+            if len(_icache) > 192:
+                for _ik0 in list(_icache.keys())[:96]:
+                    _icache.pop(_ik0, None)
+            _icache[_ikey] = im
+    if is3d:
+        # 用目标像素尺寸纹理（如果之前被 4096 缩放，按比例调整四边形）
+        q = [list(pt) for pt in qpx]
+        if max(tw_px, th_px) < 1e-3:
+            return
+        # v1.3.19：镜像拼接的轴对齐图层在缩放渲染时，中心边界像素会因抗锯齿采样漏掉 1px；
+        # 仅把轴对齐四边形的左边界向外补 1px，让右侧图层刚好补上中心列且不与左半重叠。
+        try:
+            _xs = [pt[0] for pt in q]; _ys = [pt[1] for pt in q]
+            _xspan = max(_xs) - min(_xs); _yspan = max(_ys) - min(_ys)
+            _axis_aligned = (_xspan > 0 and _yspan > 0 and
+                             all(abs(pt[0] - q[0][0]) < 0.4 or abs(pt[0] - q[1][0]) < 0.4 for pt in q) and
+                             all(abs(pt[1] - q[0][1]) < 0.4 or abs(pt[1] - q[3][1]) < 0.4 for pt in q))
+            if _axis_aligned:
+                _xm = (min(_xs) + max(_xs)) * 0.5
+                _xnew = min(_xs) - 1.0
+                for _pt in q:
+                    if _pt[0] <= _xm:
+                        _pt[0] = _xnew
+        except Exception:
+            pass
+        warped, wx0, wy0 = _v2_warp_quad(im, q)
+        if warped is None:
+            return
+        if _mask_cov is not None:
+            warped = _v2_mask_alpha(warped, wx0, wy0, _mask_cov, dst.width, dst.height)
+        _v2_composite_piece(dst, warped, wx0, wy0, op, bright, blend, clips_px)
+    else:
+        piece = im
+        px = py = None
+        _rkey = None
+        _rgeom = None
+        if abs(rot) > 1e-4:
+            _deg = -math.degrees(rot)
+            # v1.3.28: 几乎不旋转（<0.08°）的图层跳过 Pillow 仿射变换，省掉一次整图重采样
+            if abs(_deg) < 0.08:
+                _deg = 0.0
+            if _deg != 0.0:
+                _bm_l = (blend or '').lower()
+                _non_normal = bool(_bm_l) and ('normal' not in _bm_l) and ('sourceover' not in _bm_l)
+                # v1.3.25: 大面积旋转的叠加/滤色渐变层（如 Lil_Uzi 4x 全屏旋转彩虹渐变 overlay）：
+                # 每帧对 800~900px 大图 BICUBIC 旋转要 13~33ms/设备，是播放卡顿主因。
+                # 渐变层本身是低频平滑图像，改为 224px 代理旋转（BILINEAR），再只裁出屏幕可见部分
+                # 放大回屏幕像素，视觉几乎无差别，耗时从十几毫秒降到 ~1ms。
+                _use_proxy = (max(im.width, im.height) > 320 and _non_normal
+                              and not L.get('dyn_visual') and not L.get('_mask_skip')
+                              and not (L.get('repeat') or (L.get('node') or {}).get('repeat')))
+                if _use_proxy:
+                    _rcache = ctx.get('_rot_cache')
+                    _pk = (id(L), gi, state, im.width, im.height)
+                    _prox = _rcache.get(_pk) if _rcache is not None else None
+                    if _prox is None:
+                        _ms = 224.0 / max(im.width, im.height)
+                        _prox = im.resize((max(2, int(round(im.width * _ms))),
+                                           max(2, int(round(im.height * _ms)))), Image.BILINEAR)
+                        if _rcache is not None:
+                            if len(_rcache) > 64:
+                                _rcache.clear()
+                            _rcache[_pk] = _prox
+                    _rp = _prox.rotate(_deg, expand=True, resample=Image.BILINEAR)
+                    _rad = math.radians(abs(_deg))
+                    _ca, _sa = abs(math.cos(_rad)), abs(math.sin(_rad))
+                    _rw = max(1, int(round(im.width * _ca + im.height * _sa)))
+                    _rh = max(1, int(round(im.width * _sa + im.height * _ca)))
+                    _fx = cx_px - _rw / 2.0
+                    _fy = cy_px - _rh / 2.0
+                    _sx0 = max(0, int(math.floor(_fx)))
+                    _sy0 = max(0, int(math.floor(_fy)))
+                    _sx1 = min(dst.width, int(math.ceil(_fx + _rw)))
+                    _sy1 = min(dst.height, int(math.ceil(_fy + _rh)))
+                    if _sx1 <= _sx0 or _sy1 <= _sy0:
+                        return
+                    _kxp = _rp.width / float(_rw)
+                    _kyp = _rp.height / float(_rh)
+                    _ux0 = max(0, int(math.floor((_sx0 - _fx) * _kxp)))
+                    _uy0 = max(0, int(math.floor((_sy0 - _fy) * _kyp)))
+                    _ux1 = min(_rp.width, int(math.ceil((_sx1 - _fx) * _kxp)))
+                    _uy1 = min(_rp.height, int(math.ceil((_sy1 - _fy) * _kyp)))
+                    if _ux1 <= _ux0 or _uy1 <= _uy0:
+                        return
+                    _part = _rp.crop((_ux0, _uy0, _ux1, _uy1))
+                    piece = _part.resize((_sx1 - _sx0, _sy1 - _sy0), Image.BILINEAR)
+                    px, py = _sx0, _sy0
+                else:
+                    # v1.3.28: 小尺寸网格预览用双线性旋转（373×156 网面 BICUBIC 旋转 11.6ms，
+                    # BILINEAR 4.8ms，显示尺寸下肉眼几乎无差别；放大预览/导出仍走 BICUBIC）。
+                    _rs = Image.BILINEAR if ctx.get('fast_resample') else Image.BICUBIC
+                    _vp_used = False
+                    # v1.3.30: 图块远大于输出画布时走视口裁剪旋转。P4Theme 的 TV 底图在 700px 预览里
+                    # 仍按原世界尺寸生成 2765×2764，再整张 BICUBIC 旋转一次要 1.5 秒；实际屏幕只看到
+                    # 322×700 的一小块，直接按可见区域做逆仿射采样即可。
+                    if (im.width * im.height > 1.5 * max(1, dst.width * dst.height)):
+                        _vp = _v2_rotate_viewport(im, _deg, cx_px, cy_px, dst.width, dst.height, _rs)
+                        if _vp is None:
+                            return
+                        piece, px, py = _vp
+                        _vp_used = True
+                    if not _vp_used:
+                        # v1.3.30: 只做位置/位移动画、旋转角不变的图层（如 P4Theme 的四条警示带），
+                        # 旋转结果按角度/纹理签名缓存，逐帧只改合成位置，不再每帧重做一次 10ms 旋转。
+                        _rpc = ctx.get('rpiece_cache')
+                        _rkey = None
+                        _rpiece = None
+                        _rgeom = None
+                        if _rpc is not None and im.width * im.height <= 700000:
+                            _rkey = (id(L), gi, state, round(_deg, 3), iw_t, ih_t, _rs,
+                                     (None if _cm_defer else _cm_sig),
+                                     (None if _cm_defer else repr(p.get('color_add'))),
+                                     str((L.get('node') or {}).get('contents_mul')),
+                                     (None if _cm_defer else repr(L.get('filters'))))
+                            _rpiece = _rpc.get(_rkey)
+                        if _rpiece is not None:
+                            if isinstance(_rpiece, tuple):
+                                piece, _rgeom = _rpiece
+                            else:
+                                piece = _rpiece
+                        else:
+                            _cv2_rot = _v2_warp_rotate_expand(piece, _deg, _rs)
+                            piece = _cv2_rot if _cv2_rot is not None else piece.rotate(_deg, expand=True, resample=_rs)
+                            if _rkey is not None:
+                                # 无 OpenCV 的回退路径才需要裁掉旋转透明留白（减少每帧颜色矩阵面积）
+                                if _cm_defer:
+                                    try:
+                                        _bb = piece.getbbox()
+                                        if _bb and (_bb[0] > 0 or _bb[1] > 0
+                                                    or _bb[2] < piece.width or _bb[3] < piece.height):
+                                            _rgeom = (_bb[0], _bb[1], piece.width, piece.height)
+                                            piece = piece.crop(_bb)
+                                    except Exception:
+                                        _rgeom = None
+                                if len(_rpc) > 64:
+                                    for _rk0 in list(_rpc.keys())[:16]:
+                                        _rpc.pop(_rk0, None)
+                                _rpc[_rkey] = (piece, _rgeom) if _rgeom is not None else piece
+        if _cm_defer and _cm_eff is not None:
+            # 同一旋转结果 + 同一颜色矩阵（静止状态每帧重复）缓存调色后的整块，避免每帧重复调色
+            _cpc = ctx.get('rpiece_cm_cache')
+            _ckey = (_rkey, _cm_sig) if (_rkey is not None and _cpc is not None) else None
+            _cp = _cpc.get(_ckey) if _ckey is not None else None
+            if _cp is not None:
+                piece = _cp
+            else:
+                piece = _v2_apply_color_matrix(piece, _cm_eff)
+                if _ckey is not None:
+                    if len(_cpc) > 96:
+                        for _ck0 in list(_cpc.keys())[:32]:
+                            _cpc.pop(_ck0, None)
+                    _cpc[_ckey] = piece
+        if px is None:
+            if _rgeom is not None:
+                px = cx_px - _rgeom[2] / 2.0 + _rgeom[0]
+                py = cy_px - _rgeom[3] / 2.0 + _rgeom[1]
+            else:
+                px = cx_px - piece.width / 2.0
+                py = cy_px - piece.height / 2.0
+        if _lkey is not None:
+            if len(_lcache) > 96:
+                _lcache.clear()
+            _lcache[_lkey] = (piece, px, py)
+        if _mask_cov is not None:
+            piece = _v2_mask_alpha(piece, px, py, _mask_cov, dst.width, dst.height)
+        _v2_composite_piece(dst, piece, px, py, op, bright, blend, clips_px)
+
+
+def _v2_make_ctx(pkg, W, H, scale=1.0):
+    W0, H0 = pkg['W'], pkg['H']
+    sc = float(scale) if scale and scale > 0 else 1.0
+    outW = max(1, int(round(W * sc)))
+    outH = max(1, int(round(H * sc)))
+    vr = pkg.get('view_rect')
+    if vr:
+        vx0, vy_top, vw, vh = vr
+        return dict(kx=outW / float(vw), ky=outH / float(vh), x0=vx0, y0=0.0,
+                    base_h=vy_top, tw=outW, TH=outH, scale=sc)
+    return dict(kx=outW / float(W0), ky=outH / float(H0), x0=0.0, y0=0.0,
+                base_h=H0, tw=outW, TH=outH, scale=sc)
+
+def _v2_transition_info(pkg, gi, L, states, state, t, trans=None):
+    return _c2_leaf_info(L, pkg, gi, states, state, t, trans=trans)
+
+def _v2_sorted_group_items(pkg, gi, layers, states, info_state, active_st, t,
+                           trans_phase, sA, sB, elapsed):
+    items = []
+    for idx, L in enumerate(layers):
+        if not L.get('_state_visible', {}).get(active_st, True):
+            continue
+        if trans_phase:
+            info = _v2_transition_info(pkg, gi, L, states, sA, t,
+                                       trans=(sA, sB, elapsed, pkg, gi))
+        else:
+            info = _v2_transition_info(pkg, gi, L, states, info_state, t)
+        if info is None or info.get('op', 0.0) <= 0.001:
+            continue
+        depth = info.get('depth', 0.0) if (pkg.get('has_3d') or L.get('is3d')) else 0.0
+        _znow = info.get('params', {}).get('zpos', L.get('zpos', L.get('z', 0.0)))
+        _ordnow = L.get('_state_order', {}).get(active_st, idx)
+        items.append((depth, _znow, _ordnow, idx, L, info))
+    if pkg.get('has_3d') or any(L.get('is3d') for L in layers):
+        items.sort(key=lambda x: (round(x[0], 2), x[1], x[2], x[3]))
+    else:
+        items.sort(key=lambda x: (x[1], x[2], x[3]))
+    return items
+
+
+def _v2_render_scene(pkg, ctx, state, t, trans_on=False, trans_phase=False, sA=None, sB=None, te=0.0,
+                     bright=1.0, between_cb=None):
+    """按给定像素映射 ctx 绘制整幅壁纸场景（不含系统 UI）；between_cb(gi, cv) 在每组后调用，用于插入时钟/UI。"""
+    W, H = ctx['tw'], ctx['TH']
+    if bright < 0.999:
+        bgc = tuple(max(0, min(255, int(round(c * bright)))) for c in pkg['back_rgb'][:3])
+    else:
+        bgc = tuple(pkg['back_rgb'][:3])
+    if trans_on:
+        if sA is None:
+            sA, sB, te, trans_phase = transition_timeline(pkg, t)
+    elapsed = state_anim_wall_elapsed(pkg, te, sA, sB) if (trans_on and trans_phase) else 0.0
+    info_state = sA if trans_on else state
+    active_st = state
+    if trans_on:
+        active_st = (sB if te >= 0.5 else sA) if trans_phase else sA
+    tr_phase_pair = (sA, sB) if (trans_on and trans_phase) else (info_state, info_state)
+    groups = pkg['groups']
+    cv = None
+    start_gi = 0
+    # v1.3.28: 背景组（组 0）若全部是静态图层，一次性烘焙成底图缓存，逐帧只 copy 一次；
+    # 猫排球这类双背景包此前每帧要重复做两次整屏 alpha_composite（单卡 ~6ms）。
+    base_cache = ctx.get('base_cache')
+    if base_cache is not None and bright >= 0.999 and groups:
+        layers0, states0 = groups[0]
+        _bstatic = True
+        _vis0 = []
+        for L in layers0:
+            if not L.get('_state_visible', {}).get(active_st, True):
+                continue
+            if (L.get('emitter') or L.get('liquid') or L.get('video') or L.get('dyn_visual')
+                    or L.get('is3d') or _v2_mask_specs(L)
+                    or L.get('repeat') or (L.get('node') or {}).get('repeat')):
+                _bstatic = False
+                break
+            if not _v2_trans_layer_static(L, states0, tr_phase_pair[0], tr_phase_pair[1], pkg, 0):
+                _bstatic = False
+                break
+            _vis0.append(L)
+        if _bstatic:
+            bkey = (W, H, active_st, info_state, tr_phase_pair[0], tr_phase_pair[1])
+            base = base_cache.get(bkey)
+            if base is None:
+                base = Image.new('RGBA', (W, H), bgc + (255,))
+                if _vis0:
+                    items0 = _v2_sorted_group_items(pkg, 0, layers0, states0, info_state, active_st,
+                                                    t, trans_on and trans_phase, sA, sB, elapsed)
+                    tr0 = ((sA, sB, elapsed, pkg, 0) if (trans_on and trans_phase) else None)
+                    for depth, zz, oo, idx, L, info in items0:
+                        _v2_draw_layer(base, L, info, pkg, ctx, states0, info_state, t, 0,
+                                       trans=tr0, bright=bright)
+                if len(base_cache) > 24:
+                    base_cache.clear()
+                base_cache[bkey] = base
+            cv = base.copy()
+            if between_cb is not None:
+                between_cb(0, cv)
+            start_gi = 1
+    if cv is None:
+        cv = Image.new('RGBA', (W, H), bgc + (255,))
+    for gi in range(start_gi, len(groups)):
+        layers, states = groups[gi]
+        if layers:
+            items = _v2_sorted_group_items(pkg, gi, layers, states, info_state, active_st,
+                                           t, trans_on and trans_phase, sA, sB, elapsed)
+            st_now = sA if trans_on else state
+            tr_now = ((sA, sB, elapsed, pkg, gi) if (trans_on and trans_phase) else None)
+            for depth, zz, oo, idx, L, info in items:
+                _v2_draw_layer(cv, L, info, pkg, ctx, states, st_now, t, gi, trans=tr_now, bright=bright)
+        if between_cb is not None:
+            between_cb(gi, cv)
+    return cv
+
+
+def _v2_render_full_frame(pkg, state, t, scale=1.0, ui_parts=None, layout_ctx=None):
+    """无 UI 全画幅富渲染（用于三态缓存/测试/导出回退）。"""
+    ctx = _v2_make_ctx(pkg, pkg['W'], pkg['H'], scale)
+    trans_on = (state == TRANS_STATE)
+    sA = sB = state
+    te = 0.0
+    trans_phase = False
+    if trans_on:
+        sA, sB, te, trans_phase = transition_timeline(pkg, t)
+    return _v2_render_scene(pkg, ctx, state, t, trans_on=False, trans_phase=False,
+                            sA=sA, sB=sB, te=te, bright=1.0, between_cb=None) if not trans_on else \
+        _v2_render_scene(pkg, ctx, sA, t, trans_on=True, trans_phase=trans_phase, sA=sA, sB=sB, te=te,
+                         bright=1.0, between_cb=None)
+
+PREVIEW_SETTLE_TIME = 2.0
+
+
+class LazyStateFrames:
+    """v1.3.25: 懒加载三态静帧。载入壁纸包时旧代码同步渲染 Locked/Unlock/Sleep 三张 3× 大图
+    （Lil_Uzi 这种带 mask+大模糊+旋转渐变的包三张要 ~14 秒，界面像死机）；实际上网格三态/卡片
+    都由 ThumbRenderer 实时渲染，三态大图只在导出对比图等少数路径才用到。
+    这里改为 bool/contains 恒为真（表示是包模式），真正取某一状态的图时才渲染并缓存。"""
+    STATE_NAMES = ('Locked', 'Unlock', 'Sleep')
+
+    def __init__(self, pkg, scale=None):
+        self.pkg = pkg
+        self.scale = STATE_CACHE_SCALE if scale is None else scale
+        self._frames = {}
+
+    def __bool__(self):
+        return True
+
+    def __len__(self):
+        return len(self.STATE_NAMES)
+
+    def __contains__(self, k):
+        return k in self.STATE_NAMES
+
+    def __iter__(self):
+        return iter(self.STATE_NAMES)
+
+    def keys(self):
+        return self.STATE_NAMES
+
+    def items(self):
+        # 只列出已渲染的帧，避免调试打印/遍历触发昂贵渲染
+        return [(k, self._frames[k]) for k in self.STATE_NAMES if k in self._frames]
+
+    def get(self, k, default=None):
+        if k not in self.STATE_NAMES:
+            return default
+        return self[k]
+
+    def __getitem__(self, k):
+        if k not in self.STATE_NAMES:
+            raise KeyError(k)
+        if k not in self._frames:
+            self._frames[k] = render_tendies_frame(self.pkg, k, 0.0, scale=self.scale, preview=True)
+        return self._frames[k]
+
+
+def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0, preview=False):
     """渲染某一状态在时刻 t（秒）的全尺寸帧；t=0 即动画首帧。返回 RGB 图。
-    scale>1 时按更高分辨率渲染（用于三态预览缓存，放大看也不糊）。"""
+    scale>1 时按更高分辨率渲染（用于三态预览缓存，放大看也不糊）。
+    preview=True 用于静帧/缩略图：跳过开头 0~2 秒的入场淡入，取稳定画面（与官网预览一致）。"""
+    if preview and t <= 0.001:
+        t = PREVIEW_SETTLE_TIME
+    if pkg.get('_v2') and (pkg.get('use_cpu') or pkg.get('view_rect')):
+        _cv = _v2_render_full_frame(pkg, state, t, scale)
+        return _cv.convert('RGB')
     W0, H0 = pkg['W'], pkg['H']
     sc = float(scale) if scale and scale > 0 else 1.0
     W = max(1, int(round(W0 * sc)))
@@ -3370,14 +11125,15 @@ def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0):
     sy = H / float(H0)
     z, orig_cache, res_cache = pkg['z'], pkg['orig'], pkg['resized']
     cv = Image.new('RGBA', (W, H), pkg['back_rgb'] + (255,))
-    trans_on = (state == TRANS_STATE and pkg.get('has_transitions'))
+    trans_on = (state == TRANS_STATE)
     if trans_on:
         sA, sB, te, trans_phase = transition_timeline(pkg, t)
     for gi, (layers, states) in enumerate(pkg['groups']):
         for idx, L in sorted(enumerate(layers), key=lambda tt: (tt[1]['z'], tt[0])):
             if trans_on:
                 if trans_phase:
-                    g = layer_geom_transition(pkg, gi, L, states, sA, sB, te, t)
+                    g = layer_geom_transition(pkg, gi, L, states, sA, sB,
+                                              state_anim_wall_elapsed(pkg, te, sA, sB), t)
                 else:
                     g = layer_geom(L, states, sA, t)
             else:
@@ -3402,8 +11158,9 @@ def render_tendies_frame(pkg, state='Locked', t=0.0, scale=1.0):
             if im is None:
                 if L['asset'] not in orig_cache:
                     try:
-                        orig_cache[L['asset']] = Image.open(io.BytesIO(z.read(L['asset']))).convert('RGBA')
-                    except KeyError:
+                        _data = _v2_read_asset_bytes(pkg, L['asset'])
+                        orig_cache[L['asset']] = Image.open(io.BytesIO(_data)).convert('RGBA') if _data is not None else None
+                    except Exception:
                         orig_cache[L['asset']] = None
                 im0 = orig_cache[L['asset']]
                 if im0 is None:
@@ -3467,28 +11224,53 @@ class ThumbRenderer:
         self.fast = bool(fast)                 # 视频导出加速：动态图层用双线性重采样
         W, H, top = dev[1], dev[2], dev[4]
         self.tw = tw = round(W * TH / H)
-        s = max(W / bw, H / bh)
-        cw, ch = W / s, H / s
-        self.x0 = (bw - cw) / 2.0
-        if anchor == 'top':
-            y0 = 0.0
-        elif anchor == 'bottom':
-            y0 = bh - ch
+        vr = pkg.get('view_rect')
+        if vr:
+            vx0, vy_top, vw, vh = vr
+            s = max(W / vw, H / vh)
+            cw, ch = W / s, H / s
+            self.x0 = vx0 + (vw - cw) / 2.0
+            self.y0 = 0.0
+            self.base_h = vy_top - (vh - ch) / 2.0
         else:
-            y0 = (bh - ch) / 2.0
-        self.y0 = max(0.0, min(bh - ch, y0))
+            s = max(W / bw, H / bh)
+            cw, ch = W / s, H / s
+            self.x0 = (bw - cw) / 2.0
+            if anchor == 'top':
+                y0 = 0.0
+            elif anchor == 'bottom':
+                y0 = bh - ch
+            else:
+                y0 = (bh - ch) / 2.0
+            self.y0 = max(0.0, min(bh - ch, y0))
+            self.base_h = pkg['H']
         self.kx = tw / cw
         self.ky = TH / ch
-        self.base_h = pkg['H']
-        parts = _ui_parts(W, H, top) if with_ui else None
-        self.ui_parts = ({k: v.resize((tw, TH), Image.LANCZOS) for k, v in parts.items()}
-                         if parts else None)
+        # v1.3.10: 直接按目标像素尺寸原生绘制 UI（不再先画 1x 再放大，文字/图标边缘保持清晰）
+        self.ui_parts = _ui_parts(tw, TH, top, pt_w=W) if with_ui else None
         self.ui_t = (Image.alpha_composite(self.ui_parts['hw'], self.ui_parts['lock'])
                      if self.ui_parts else None)
         r = corner_radius(W, top, H)
         self.mask = device_mask((tw, TH), top, max(1, round(r * TH / H)))
         self.small = {}      # (asset, iw, ih) -> RGBA 缩略小图
         self.prepped = {}    # state -> (base_img, rest_list)
+        self._rich_ui_cache = {}      # v1.3.24: 静态状态的前景 UI 合并层缓存（减少逐帧大图 alpha_composite）
+        # v1.3.25: 同一壁纸包 + 同一画布映射的多个机型（如 18 Pro Max / 17 Pro Max）共享壁纸图层缓存：
+        # 网格里 7 台默认设备往往只有 4 种不同画布，共享后首屏/切状态不用每个机型都重算 mask 模糊等。
+        _ck = (tw, TH, round(self.kx, 5), round(self.ky, 5),
+               round(self.x0, 3), round(self.y0, 3), round(self.base_h, 3))
+        _sh = pkg.setdefault('_thumb_shared_caches', {})
+        if _ck not in _sh:
+            _sh[_ck] = {'layer': {}, 'mask': {}, 'rot': {}, 'img': {}, 'base': {}, 'filt': {}, 'rpiece': {}, 'rpiece_cm': {}}
+        _shc = _sh[_ck]
+        self._rich_layer_cache = _shc['layer']   # v1.3.24: 富渲染静态图层块缓存
+        self._rich_mask_cache = _shc['mask']     # v1.3.25: CALayer <mask> 整画布 alpha 覆盖缓存
+        self._rich_rot_cache = _shc['rot']       # v1.3.25: 旋转大图层低分辨率代理缓存
+        self._rich_img_cache = _shc['img']       # v1.3.25: 静态参数图层处理后缓存
+        self._rich_base_cache = _shc.setdefault('base', {})  # v1.3.28: 静态背景组烘焙底图缓存
+        self._rich_filter_cache = _shc.setdefault('filt', {})  # v1.3.28: 静态高斯模糊等滤镜结果缓存（跨尺寸微调复用）
+        self._rich_rpiece_cache = _shc.setdefault('rpiece', {})  # v1.3.30: 纯位置动画图层的旋转后图片缓存
+        self._rich_rpiece_cm_cache = _shc.setdefault('rpiece_cm', {})  # v1.3.30: 旋转+调色结果缓存（静止状态复用）
 
     def _get_img(self, asset, iw, ih, fw, fh):
         key = (asset, iw, ih)
@@ -3521,8 +11303,9 @@ class ThumbRenderer:
         if src is None:
             if asset not in pkg['orig']:
                 try:
-                    pkg['orig'][asset] = Image.open(io.BytesIO(pkg['z'].read(asset))).convert('RGBA')
-                except KeyError:
+                    _b = _v2_read_asset_bytes(pkg, asset)
+                    pkg['orig'][asset] = Image.open(io.BytesIO(_b)).convert('RGBA') if _b is not None else None
+                except Exception:
                     pkg['orig'][asset] = None
             src = pkg['orig'][asset]
             if src is None:
@@ -3688,31 +11471,225 @@ class ThumbRenderer:
         self.prepped[key] = res
         return res
 
-    def _render_transition(self, t):
+    # ---- v1.3.16 富渲染（CAPlayground/PosterKit 新结构）接入 ----
+    def _v2_ctx(self):
+        # v1.3.28: 小尺寸网格卡片（TH<=480）或播放期低分辨率快速渲染的旋转/重采样用双线性；放大预览和导出仍用双三次。
+        return dict(kx=self.kx, ky=self.ky, x0=self.x0, y0=self.y0,
+                    base_h=self.base_h, tw=self.tw, TH=self.TH,
+                    fast_resample=(self.TH <= 480 or self.fast))
+
+    def _rich_ok(self):
+        return bool(self.pkg.get('_v2') and self.pkg.get('use_cpu'))
+
+    def _rich_front_ui_cached(self, out, state, t):
+        """v1.3.24: Locked/Unlock/Sleep 的前景 UI（按钮/状态栏/横条/灵动岛等）合成结果
+        只随状态变、不随帧变；合并成一张 RGBA 叠层缓存，逐帧从 3~4 次全屏 alpha_composite
+        降为 1 次（毛玻璃仍按当前背景实时模糊）。"""
+        key = state
+        entry = self._rich_ui_cache.get(key)
+        if entry is None:
+            parts = self.ui_parts
+            lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+            W, H = out.size
+            ov = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+            if desk_op > 0.001 and parts.get('desk') is not None:
+                ov.alpha_composite(_alpha_scaled(parts['desk'], desk_op))
+            frost_op = 0.0
+            if lock_op > 0.001:
+                _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                if 'lock_btn_glass' in parts:
+                    frost_op = lock_op
+                    _composite_shifted_layer(ov, parts.get('lock_bar'), 0, 0, lock_op)
+                    if _sop > 0.001 and 'status' in parts:
+                        ov.alpha_composite(_alpha_scaled(parts['status'], _sop))
+                elif 'lock_rest' in parts and 'status' in parts:
+                    ov.alpha_composite(_alpha_scaled(parts['lock_rest'], lock_op))
+                    if _sop > 0.001:
+                        ov.alpha_composite(_alpha_scaled(parts['status'], _sop))
+                elif 'lock_aod' in parts and 'status' in parts:
+                    ov.alpha_composite(_alpha_scaled(parts['lock_aod'], lock_op))
+                    if _sop > 0.001:
+                        ov.alpha_composite(_alpha_scaled(parts['status'], _sop))
+                elif parts.get('lock') is not None:
+                    ov.alpha_composite(_alpha_scaled(parts['lock'], lock_op))
+            if parts.get('hw') is not None:
+                ov.alpha_composite(parts['hw'])
+            if len(self._rich_ui_cache) > 8:
+                self._rich_ui_cache.clear()
+            entry = (ov, frost_op)
+            self._rich_ui_cache[key] = entry
+        ov, frost_op = entry
+        if frost_op > 0.001 and 'lock_btn_glass' in self.ui_parts:
+            _composite_frosted_glass(out, self.ui_parts, 'lock_btn', 0.0, 0.0, frost_op)
+        out.alpha_composite(ov)
+
+    def _render_rich_state(self, state, t):
+        # v1.3.29 修正: 切换静止状态时清掉播放期“近似尺寸复用”缓存，保证新状态从原图精确缩放
+        if self.pkg.get('_v2_live_state_tag') != state:
+            self.pkg['_v2_live_state_tag'] = state
+            self.pkg.pop('_v2_rs_live', None)
+        ctx = self._v2_ctx()
+        ctx['_layer_cache'] = self._rich_layer_cache
+        ctx['_mask_cache'] = self._rich_mask_cache
+        ctx['_rot_cache'] = self._rich_rot_cache
+        ctx['img_cache'] = self._rich_img_cache
+        ctx['base_cache'] = self._rich_base_cache
+        ctx['filter_cache'] = self._rich_filter_cache
+        ctx['rpiece_cache'] = self._rich_rpiece_cache
+        ctx['rpiece_cm_cache'] = self._rich_rpiece_cm_cache
+        _lo, _do, dim = overlay_state_params(self.pkg, state, t)
+        k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
+
+        def _between(gi, cv):
+            if gi == 0 and self.ui_parts:
+                composite_time_ui(cv, self.ui_parts, self.pkg, state, t)
+        out = _v2_render_scene(self.pkg, ctx, state, t, bright=k, between_cb=_between)
+        if self.ui_parts:
+            self._rich_front_ui_cached(out, state, t)
+        out.putalpha(self.mask)
+        return out
+
+    def _render_rich_transition(self, t):
+        ctx = self._v2_ctx()
+        # v1.3.28: 过渡/解锁动画也复用富渲染缓存（此前每次新建空 ctx，全部图层逐帧重算）
+        ctx['_layer_cache'] = self._rich_layer_cache
+        ctx['_mask_cache'] = self._rich_mask_cache
+        ctx['_rot_cache'] = self._rich_rot_cache
+        ctx['img_cache'] = self._rich_img_cache
+        ctx['base_cache'] = self._rich_base_cache
+        ctx['filter_cache'] = self._rich_filter_cache
+        ctx['rpiece_cache'] = self._rich_rpiece_cache
+        ctx['rpiece_cm_cache'] = self._rich_rpiece_cm_cache
         sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
-        if not trans_phase:
-            # 停在某个状态里：走状态渲染路径，复用静态底图缓存（原来这里每帧重画全部图层，又慢又糊）
-            return self.render(sA, t)
+        ui_phase, ui_u = state_anim_ui_phase(self.pkg, t)
+        _lo, _do, dim = overlay_state_params(self.pkg, TRANS_STATE, t)
+        k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
+
+        def _between(gi, cv):
+            if gi == 0 and self.ui_parts:
+                composite_unlock_time_ui(cv, self.ui_parts, ui_phase, ui_u)
+        out = _v2_render_scene(self.pkg, ctx, sA, t, trans_on=True, trans_phase=trans_phase,
+                               sA=sA, sB=sB, te=te, bright=k, between_cb=_between)
+        composite_unlock_front_ui(out, self.ui_parts, ui_phase, ui_u, dim=dim)
+        out.putalpha(self.mask)
+        return out
+
+    def _render_rich_unlock_anim(self, t):
+        ctx = self._v2_ctx()
+        ctx['_layer_cache'] = self._rich_layer_cache
+        ctx['_mask_cache'] = self._rich_mask_cache
+        ctx['_rot_cache'] = self._rich_rot_cache
+        ctx['img_cache'] = self._rich_img_cache
+        ctx['base_cache'] = self._rich_base_cache
+        ctx['filter_cache'] = self._rich_filter_cache
+        ctx['rpiece_cache'] = self._rich_rpiece_cache
+        ctx['rpiece_cm_cache'] = self._rich_rpiece_cm_cache
+        phase, p, te, wf, wt = unlock_anim_timeline(t)
+        use_trans = phase in ('fwd', 'back')
+        if phase == 'home':
+            ui_phase, ui_u = 'home', 1.0
+        elif phase == 'locked':
+            ui_phase, ui_u = 'locked', 0.0
+        elif phase == 'fwd':
+            ui_phase, ui_u = 'fwd', te / max(0.01, UNLOCK_ANIM_FWD)
+        else:
+            ui_phase, ui_u = 'back', te / max(0.01, UNLOCK_ANIM_BACK)
+
+        def _between(gi, cv):
+            if gi == 0 and self.ui_parts:
+                composite_unlock_time_ui(cv, self.ui_parts, ui_phase, ui_u)
+        if use_trans:
+            out = _v2_render_scene(self.pkg, ctx, wf, t, trans_on=True, trans_phase=True,
+                                   sA=wf, sB=wt, te=te, bright=1.0, between_cb=_between)
+        else:
+            out = _v2_render_scene(self.pkg, ctx, wf, t, bright=1.0, between_cb=_between)
+        composite_unlock_front_ui(out, self.ui_parts, ui_phase, ui_u)
+        out.putalpha(self.mask)
+        return out
+
+    def _render_unlock_anim(self, t):
+        """v1.3.7 CPU 路径（独立解锁动画遗留入口）：真实上滑解锁动画，UI 走逐帧实测表。"""
+        phase, p, te, wf, wt = unlock_anim_timeline(t)
+        use_trans = phase in ('fwd', 'back')
+        if phase == 'home':
+            ui_phase, ui_u = 'home', 1.0
+        elif phase == 'locked':
+            ui_phase, ui_u = 'locked', 0.0
+        elif phase == 'fwd':
+            ui_phase, ui_u = 'fwd', te / max(0.01, UNLOCK_ANIM_FWD)
+        else:
+            ui_phase, ui_u = 'back', te / max(0.01, UNLOCK_ANIM_BACK)
+        if use_trans:
+            base, rest = self._prep_pair(wf, wt)
+        else:
+            base, rest = self._prep(wf)
+        out = base.copy()
+        for kind, obj in rest:
+            if kind == 'time':
+                composite_unlock_time_ui(out, self.ui_parts, ui_phase, ui_u)
+                continue
+            if kind == 'static':
+                out.alpha_composite(obj)
+                continue
+            if use_trans:
+                L, states, gi = obj
+                g = layer_geom_transition(self.pkg, gi, L, states, wf, wt, te, t)
+            else:
+                L, states = obj
+                g = layer_geom(L, states, wf, t)
+            self._draw_layer(out, L, g)
+        composite_unlock_front_ui(out, self.ui_parts, ui_phase, ui_u)
+        out.putalpha(self.mask)
+        return out
+
+    def _render_transition(self, t):
+        """v1.3.7 CPU 路径：状态动画（解锁/回锁 UI 严格按参考视频逐帧实测运镜，不做淡化）。
+        壁纸图层仍按 stateTransitions 弹簧过渡；UI 用 state_anim_ui_phase 驱动：
+        锁屏整层刚性上滑/下滑、桌面状态栏瞬时切换、搜索+Dock 整组刚性滑入/滑出、Folia 右上斜滑入；
+        全天候阶段保持锁屏 UI 并淡化状态栏、压暗壁纸层。"""
+        sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
+        cyc = transition_cycle(self.pkg)
+        ui_phase, ui_u = state_anim_ui_phase(self.pkg, t)
         base, rest = self._prep_pair(sA, sB)
         _lo, _do, dim = overlay_state_params(self.pkg, TRANS_STATE, t)
         k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
         out = _dim_rgba(base, k) if k < 0.999 else base.copy()
         for kind, obj in rest:
             if kind == 'time':
-                composite_time_ui(out, self.ui_parts, self.pkg, TRANS_STATE, t)
+                composite_unlock_time_ui(out, self.ui_parts, ui_phase, ui_u)
                 continue
             if kind == 'static':
                 out.alpha_composite(_dim_rgba(obj, k) if k < 0.999 else obj)
                 continue
             L, states, gi = obj
-            self._draw_layer(out, L, layer_geom_transition(self.pkg, gi, L, states, sA, sB, te, t), bright=k)
-        composite_front_ui(out, self.ui_parts, self.pkg, TRANS_STATE, t)
+            if trans_phase:
+                g = layer_geom_transition(self.pkg, gi, L, states, sA, sB,
+                                          state_anim_wall_elapsed(self.pkg, te, sA, sB), t)
+            else:
+                g = layer_geom(L, states, sA, t)
+            self._draw_layer(out, L, g, bright=k)
+        composite_unlock_front_ui(out, self.ui_parts, ui_phase, ui_u, dim=dim)
         out.putalpha(self.mask)
         return out
 
     def render(self, state, t):
-        if state == TRANS_STATE and self.pkg.get('has_transitions'):
+        if self._rich_ok():
+            try:
+                if state == TRANS_STATE:
+                    return self._render_rich_transition(t)
+                if state == UNLOCK_ANIM_STATE:
+                    return self._render_rich_unlock_anim(t)
+                return self._render_rich_state(state, t)
+            except Exception:
+                try:
+                    pkg = self.pkg
+                    pkg['use_cpu'] = pkg.get('use_cpu', True)
+                except Exception:
+                    pass
+        if state == TRANS_STATE:
             return self._render_transition(t)
+        if state == UNLOCK_ANIM_STATE:
+            return self._render_unlock_anim(t)
         base, rest = self._prep(state)
         _lo, _do, dim = overlay_state_params(self.pkg, state, t)
         k = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
@@ -3728,6 +11705,7 @@ class ThumbRenderer:
         composite_front_ui(out, self.ui_parts, self.pkg, state, t)
         out.putalpha(self.mask)
         return out
+
 
 
 # ---------------------------------------------------------------- 显卡(OpenGL)渲染
@@ -3952,7 +11930,7 @@ class GpuThumbRenderer:
         cached = self._state_cache.get(state)
         if cached is not None:
             return cached
-        if state == TRANS_STATE and self.pkg.get('has_transitions'):
+        if state == TRANS_STATE:
             items = self._prep_transition_gpu()
             self._state_cache[state] = items
             return items
@@ -3998,10 +11976,19 @@ class GpuThumbRenderer:
 
     def render(self, state, t):
         items = self._prep_gpu(state)
-        trans_on = (state == TRANS_STATE and self.pkg.get('has_transitions'))
+        trans_on = (state == TRANS_STATE)
+        unlock_on = trans_on
         if trans_on:
             sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
-        lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+            u_phase, u_u = state_anim_ui_phase(self.pkg, t)
+            u_te = state_anim_wall_elapsed(self.pkg, te, sA, sB)
+            u_wf, u_wt = sA, sB
+            u_ops = _unlock_ui_ops(u_phase, u_u)
+            lock_op = desk_op = 0.0
+            dim = overlay_state_params(self.pkg, state, t)[2]
+        else:
+            lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+            trans_phase = False
         kdim = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
         ctx = self.ctx
         GL = ctx['GL']
@@ -4021,7 +12008,12 @@ class GpuThumbRenderer:
         GL.glBindVertexArray(ctx['vao'])
         for kind, obj in items:
             if kind == 'time':
-                if lock_op > 0.001 and 'time' in self.ui_texs:
+                if unlock_on:
+                    dxf, dyf, op = u_ops['time']
+                    if op > 0.001 and 'time' in self.ui_texs:
+                        self._draw(self.ui_texs['time'], tw / 2.0 + dxf * tw, TH / 2.0 + dyf * TH,
+                                   tw, TH, 0.0, op)
+                elif lock_op > 0.001 and 'time' in self.ui_texs:
                     self._draw(self.ui_texs['time'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
                 continue
             if kind == 'static':
@@ -4029,7 +12021,10 @@ class GpuThumbRenderer:
             else:
                 if kind == 'trans':
                     gi2, L, states, tex = obj
-                    if trans_phase:
+                    if unlock_on and u_phase in ('fwd', 'back'):
+                        w, h, x, y, op, rot = layer_geom_transition(
+                            self.pkg, gi2, L, states, u_wf, u_wt, u_te, t)
+                    elif trans_phase:
                         w, h, x, y, op, rot = layer_geom_transition(self.pkg, gi2, L, states, sA, sB, te, t)
                     else:
                         w, h, x, y, op, rot = layer_geom(L, states, sA, t)
@@ -4048,25 +12043,69 @@ class GpuThumbRenderer:
                     continue
                 self._draw(tex, cx, cy, ww, hh, rot, op, kdim)
         if self.ui_texs:
-            if desk_op > 0.001:
-                self._draw(self.ui_texs['desk'], tw / 2.0, TH / 2.0, tw, TH, 0.0, desk_op)
-            if lock_op > 0.001:
-                if 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
-                    self._draw(self.ui_texs['lock_rest'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
-                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
-                    if _sop > 0.001:
-                        self._draw(self.ui_texs['status'], tw / 2.0, TH / 2.0, tw, TH, 0.0, _sop)
-                elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
-                    self._draw(self.ui_texs['lock_aod'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
-                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
-                    if _sop > 0.001:
-                        self._draw(self.ui_texs['status'], tw / 2.0, TH / 2.0, tw, TH, 0.0, _sop)
-                else:
-                    self._draw(self.ui_texs['lock'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
-            self._draw(self.ui_texs['hw'], tw / 2.0, TH / 2.0, tw, TH, 0.0, 1.0)
+            if unlock_on:
+                _dxf, _dyf, _op = u_ops['lock_rest']
+                if _op > 0.001:
+                    if 'lock_btn_glass' in self.ui_texs:
+                        if 'lock_bar' in self.ui_texs:
+                            self._draw(self.ui_texs['lock_bar'], tw / 2.0 + _dxf * tw,
+                                       TH / 2.0 + _dyf * TH, tw, TH, 0.0, _op)
+                    elif 'lock_rest' in self.ui_texs:
+                        self._draw(self.ui_texs['lock_rest'], tw / 2.0 + _dxf * tw,
+                                   TH / 2.0 + _dyf * TH, tw, TH, 0.0, _op)
+                for _k in ('status', 'desk'):
+                    if _k not in self.ui_texs:
+                        continue
+                    _dxf, _dyf, _op = u_ops[_k]
+                    if _k == 'status':
+                        _op *= max(0.0, 1.0 - max(0.0, min(1.0, dim)))
+                    if _op > 0.001:
+                        self._draw(self.ui_texs[_k], tw / 2.0 + _dxf * tw, TH / 2.0 + _dyf * TH,
+                                   tw, TH, 0.0, _op)
+                for _k in ('home_search', 'home_icons', 'home_dock'):
+                    if _k not in self.ui_texs:
+                        continue
+                    if _k in ('home_search', 'home_dock') and (_k + '_glass') in self.ui_texs:
+                        continue
+                    _dxf, _dyf, _op = u_ops[_k]
+                    if _op > 0.001:
+                        self._draw(self.ui_texs[_k], tw / 2.0 + _dxf * tw, TH / 2.0 + _dyf * TH,
+                                   tw, TH, 0.0, _op)
+            else:
+                if desk_op > 0.001:
+                    self._draw(self.ui_texs['desk'], tw / 2.0, TH / 2.0, tw, TH, 0.0, desk_op)
+                if lock_op > 0.001:
+                    if 'lock_btn_glass' in self.ui_texs:
+                        if 'lock_bar' in self.ui_texs:
+                            self._draw(self.ui_texs['lock_bar'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                    elif 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
+                        self._draw(self.ui_texs['lock_rest'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                    elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
+                        self._draw(self.ui_texs['lock_aod'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                    else:
+                        self._draw(self.ui_texs['lock'], tw / 2.0, TH / 2.0, tw, TH, 0.0, lock_op)
+                    if ('lock_btn_glass' in self.ui_texs or 'lock_rest' in self.ui_texs
+                            or 'lock_aod' in self.ui_texs) and 'status' in self.ui_texs:
+                        _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                        if _sop > 0.001:
+                            self._draw(self.ui_texs['status'], tw / 2.0, TH / 2.0, tw, TH, 0.0, _sop)
         GL.glReadPixels(0, 0, tw, TH, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, self.buf)
         img = Image.frombuffer('RGBA', (tw, TH), self.buf, 'raw', 'RGBA', 0, 1)
         img = img.transpose(Image.FLIP_TOP_BOTTOM)
+        if self.cpu.ui_parts:
+            _L = self.cpu.ui_parts
+            if unlock_on:
+                _dxf, _dyf, _op = u_ops['lock_rest']
+                if _op > 0.001 and 'lock_btn_glass' in _L:
+                    _composite_frosted_glass(img, _L, 'lock_btn', _dxf, _dyf, _op)
+                for _k in ('home_search', 'home_dock'):
+                    if (_k + '_glass') in _L:
+                        _dxf, _dyf, _op = u_ops[_k]
+                        _composite_frosted_glass(img, _L, _k, _dxf, _dyf, _op)
+            elif lock_op > 0.001 and 'lock_btn_glass' in _L:
+                _composite_frosted_glass(img, _L, 'lock_btn', 0.0, 0.0, lock_op)
+            if 'hw' in _L:
+                img.alpha_composite(_L['hw'])
         img.putalpha(self.mask)
         return img
 
@@ -4134,6 +12173,59 @@ void main() {
 """
 
 
+_GL_FS_FROST = """#version 330 core
+in vec2 v_uv;
+uniform sampler2D u_tex;
+uniform sampler2D u_glass;
+uniform int u_pass;
+uniform vec2 u_dir;
+uniform float u_step;
+uniform vec2 u_shift;
+uniform vec2 u_res;
+uniform float u_opacity;
+uniform float u_mode;
+out vec4 f_color;
+void main() {
+    // 场景 FBO 里存的是上下翻转的图，v_uv.y 与场景纹理 y 相反
+    vec2 suv = vec2(v_uv.x, 1.0 - v_uv.y);
+    vec3 acc = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = -8; i <= 8; i++) {
+        float fi = float(i);
+        float w = exp(-0.5 * (fi / 4.0) * (fi / 4.0));
+        vec2 suv2 = suv + u_dir * (fi * u_step / u_res);
+        acc += w * texture(u_tex, clamp(suv2, vec2(0.0), vec2(1.0))).rgb;
+        wsum += w;
+    }
+    vec3 c = acc / wsum;
+    if (u_pass == 1) {
+        f_color = vec4(c, 1.0);
+    } else {
+        float luma = dot(c, vec3(0.299, 0.587, 0.114));
+        c = mix(vec3(luma), c, @SAT@);
+        if (u_mode < 0.5) {
+            float fl = dot(c, vec3(0.299, 0.587, 0.114));
+            float ft = mix(@TD@, @TL@, smoothstep(0.15, 0.65, fl));
+            c = mix(c, vec3(1.0), ft);              // Dock / 搜索框：自适应浅色磨砂
+        } else {
+            c = mix(c, vec3(0.0), @GA@ / 255.0);    // 锁屏按钮：深色玻璃
+        }
+        vec2 guv = v_uv - u_shift / u_res;
+        float ga = 0.0;
+        if (guv.x >= 0.0 && guv.x <= 1.0 && guv.y >= 0.0 && guv.y <= 1.0) {
+            ga = clamp(texture(u_glass, guv).a * (255.0 / @GA@), 0.0, 1.0);
+        }
+        f_color = vec4(clamp(c, 0.0, 1.0), ga * u_opacity);
+    }
+}
+"""
+
+_GL_FS_FROST = _GL_FS_FROST.replace('@GA@', '%.1f' % float(GLASS_ALPHA))
+_GL_FS_FROST = _GL_FS_FROST.replace('@TD@', '%.4f' % float(GLASS_TINT_DARK_ALPHA / 255.0))
+_GL_FS_FROST = _GL_FS_FROST.replace('@TL@', '%.4f' % float(GLASS_TINT_ALPHA / 255.0))
+_GL_FS_FROST = _GL_FS_FROST.replace('@SAT@', '%.2f' % float(FROST_SATURATION))
+
+
 def _make_direct_ctx(win):
     """给直绘窗口建立带圆角蒙版/翻转/着色支持的着色器上下文。"""
     import pyglet.gl as GL
@@ -4150,9 +12242,17 @@ def _make_direct_ctx(win):
             pass
         d = _build_gl_quad(GL, _GL_VS, _GL_FS_DIRECT,
                            ('u_mask', 'u_use_mask', 'u_flip', 'u_tint', 'u_bicubic'))
-    ctx = dict(window=win, GL=GL, renderer=renderer, **d)
+    frost = None
+    try:
+        frost = _build_gl_quad(GL, _GL_VS, _GL_FS_FROST,
+                               ('u_glass', 'u_pass', 'u_dir', 'u_step', 'u_shift', 'u_mode'))
+    except Exception:
+        frost = None
+    ctx = dict(window=win, GL=GL, renderer=renderer, frost=frost, **d)
     white = Image.new('RGBA', (1, 1), (255, 255, 255, 255))
     ctx['white_tex'] = _gl_make_tex(ctx, white)
+    global _GL_MAIN_CTX
+    _GL_MAIN_CTX = ctx   # v1.3.29: 粒子合成直接复用主 GUI 上下文
     return ctx
 
 
@@ -4165,9 +12265,10 @@ def gl_draw_tex(ctx, tex, x, y, w, h, opacity=1.0, rot=0.0, flip=0,
     GL.glActiveTexture(GL.GL_TEXTURE0)
     GL.glBindTexture(GL.GL_TEXTURE_2D, tex)
     GL.glUniform1i(ctx['u_tex'], 0)
-    if mask_tex is not None:
-        GL.glActiveTexture(GL.GL_TEXTURE1)
-        GL.glBindTexture(GL.GL_TEXTURE_2D, mask_tex)
+    if mask_tex is None:
+        mask_tex = ctx.get('white_tex')
+    GL.glActiveTexture(GL.GL_TEXTURE1)
+    GL.glBindTexture(GL.GL_TEXTURE_2D, mask_tex if mask_tex is not None else 0)
     GL.glUniform1i(ctx['u_mask'], 1)
     GL.glUniform4f(ctx['u_rect'], float(x + w / 2.0), float(y + h / 2.0), float(w), float(h))
     GL.glUniform1f(ctx['u_rot'], float(rot))
@@ -4177,6 +12278,167 @@ def gl_draw_tex(ctx, tex, x, y, w, h, opacity=1.0, rot=0.0, flip=0,
     GL.glUniform4f(ctx['u_tint'], float(tint[0]), float(tint[1]), float(tint[2]), float(tint[3]))
     GL.glUniform1i(ctx['u_bicubic'], 1 if bicubic else 0)
     GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
+
+
+LIVE_RICH_PIXEL_BUDGET = 120000
+
+
+def _rich_live_thumb_th(tw, TH, budget=LIVE_RICH_PIXEL_BUDGET):
+    """v1.3.28: 动画播放时的内部渲染高度上限。
+    按每张卡片的像素预算算（默认约 12 万像素；单机型/双机型由界面按卡片数分配总预算），
+    再由 OpenGL 双线性放大到卡片显示尺寸；暂停/静止时恢复原始分辨率（保持清晰）。
+    通用按像素预算算，不针对某个壁纸包。"""
+    area = max(1.0, float(tw) * float(TH))
+    if area <= budget:
+        return TH
+    scale = math.sqrt(float(budget) / area)
+    return max(160, min(TH, int(round(TH * scale))))
+
+
+class CpuDirectDevice:
+    """CPU 富渲染 + GPU 贴图直绘（给 v1.3.16 富渲染包在网格视图里用，避免走旧 GPU 简化管线）。"""
+    def __init__(self, ctx, pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=False, mipmap=False,
+                 allow_live_lowres=True, live_budget=LIVE_RICH_PIXEL_BUDGET):
+        self.ctx = ctx
+        self.pkg = pkg
+        self.cpu = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, TH, prefer_orig=prefer_orig)
+        self.tw = self.cpu.tw
+        self.TH = TH
+        self._closed = False
+        self._tex = None
+        self._buf = None
+        self._live_params = (pkg, dev, bw, bh, anchor, with_ui, prefer_orig)
+        self.live_TH = self.TH
+        # v1.3.28: 播放动画时用较低内部分辨率的第二个渲染器（静止/暂停仍用满分辨率）
+        self.cpu_live = None
+        if allow_live_lowres and pkg.get('_v2') and pkg.get('use_cpu'):
+            try:
+                _lth = _rich_live_thumb_th(self.tw, TH, live_budget)
+                if _lth <= TH - max(12, int(TH * 0.08)):
+                    self.cpu_live = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, _lth,
+                                                  prefer_orig=prefer_orig, fast=True)
+                    self.live_TH = _lth
+            except Exception:
+                self.cpu_live = None
+
+    def set_fit_live_th(self, fit_h):
+        """v1.3.31 通用自适应：按当前窗口里手机实际显示高度标定播放分辨率。
+        从略高于显示高度的候选开始，用 fast 渲染器实测过渡帧耗时；在 30fps 预算内能跑多高就爬多高。
+        - 便宜/像素画包（如 repeat 快速路径）：标定到 ≥ 显示高度，播放时也是 1:1 锐利；
+        - 贵的多层包：标定失败，保留 __init__ 里的低分辨率预算（播放流畅优先，暂停后仍恢复满分辨率）。
+        不针对任何具体壁纸包，换机器/换窗口大小自动适应。"""
+        params = getattr(self, '_live_params', None)
+        if not params:
+            return
+        pkg, dev, bw, bh, anchor, with_ui, prefer_orig = params
+        if not (pkg.get('_v2') and pkg.get('use_cpu')):
+            return
+        try:
+            base = int(round(max(480.0, float(fit_h) * 1.12)))
+            if base >= self.TH - max(12, int(self.TH * 0.08)):
+                self.cpu_live = None
+                self.live_TH = self.TH
+                return
+            best = None
+            for mul in (1.0, 1.35, 1.8):
+                th = int(min(self.TH - 1, round(base * mul)))
+                if th < 480:
+                    continue
+                r = ThumbRenderer(pkg, dev, bw, bh, anchor, with_ui, th,
+                                  prefer_orig=prefer_orig, fast=True)
+                try:
+                    r.render(TRANS_STATE, 1.8)
+                    ts = []
+                    for tt in (2.2, 2.8):
+                        _t0 = time.perf_counter()
+                        r.render(TRANS_STATE, tt)
+                        ts.append((time.perf_counter() - _t0) * 1000.0)
+                    ms = min(ts)  # 取较快帧，避免偶发调度抖动误判
+                except Exception:
+                    ms = None
+                if ms is not None and ms <= 21.0:
+                    best = (th, r)
+                else:
+                    break
+            if best is not None:
+                self.live_TH = best[0]
+                self.cpu_live = best[1]
+        except Exception:
+            pass
+
+    def render(self, state, t, live=False):
+        if live and self.cpu_live is not None:
+            return self.cpu_live.render(state, t)
+        return self.cpu.render(state, t)
+
+    def _prep_gpu(self, state=None):
+        return None
+
+    def draw_window(self, px, py, state, t, gl_w, gl_h, live=False):
+        if self._closed:
+            return
+        try:
+            img = self.render(state, t, live=live)
+        except Exception:
+            return
+        if img.mode != 'RGBA':
+            img = img.convert('RGBA')
+        GL = self.ctx['GL']
+        if self._tex is None:
+            self._tex = GL.GLuint()
+            GL.glGenTextures(1, ctypes.byref(self._tex))
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        data = img.tobytes()
+        buf = ctypes.create_string_buffer(data, len(data))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, img.width, img.height, 0,
+                        GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, ctypes.cast(buf, ctypes.c_void_p))
+        # 纹理可以是低分辨率，但四边形始终保持卡片显示尺寸（GL 双线性放大）
+        gl_draw_tex(self.ctx, self._tex, px, py, self.tw, self.TH)
+        # buf 必须在 glTexImage2D 返回前有效；同步调用后再释放
+        del buf
+
+    def render_to_texture(self, state, t, live=False):
+        """v1.3.29: 放大预览用——CPU 渲染一帧并上传到 GL 纹理，交给 draw_zoom_scene 缩放绘制。"""
+        if self._closed:
+            return None
+        img = self.render(state, t, live=live)
+        if img.mode != 'RGBA':
+            img = img.convert('RGBA')
+        GL = self.ctx['GL']
+        if self._tex is None:
+            self._tex = GL.GLuint()
+            GL.glGenTextures(1, ctypes.byref(self._tex))
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+        data = img.tobytes()
+        buf = ctypes.create_string_buffer(data, len(data))
+        GL.glBindTexture(GL.GL_TEXTURE_2D, self._tex)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, img.width, img.height, 0,
+                        GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, ctypes.cast(buf, ctypes.c_void_p))
+        del buf
+        return self._tex
+
+    def close(self):
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._tex is not None:
+                tex = self._tex
+                self.ctx['GL'].glDeleteTextures(1, ctypes.byref(tex))
+        except Exception:
+            pass
+        self._tex = None
 
 
 class GpuDirectDevice:
@@ -4226,6 +12488,89 @@ class GpuDirectDevice:
         self.fbo = fb
         self.fbo_tex = tex
         self._textures.append(tex)
+        self.tmp_fbo = None
+        self.tmp_tex = None
+        if ctx.get('frost') is not None:
+            tfb = GL.GLuint()
+            GL.glGenFramebuffers(1, ctypes.byref(tfb))
+            ttex = GL.GLuint()
+            GL.glGenTextures(1, ctypes.byref(ttex))
+            GL.glBindTexture(GL.GL_TEXTURE_2D, ttex)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
+            GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, self.tw, TH, 0,
+                            GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, None)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, tfb)
+            GL.glFramebufferTexture2D(GL.GL_FRAMEBUFFER, GL.GL_COLOR_ATTACHMENT0,
+                                      GL.GL_TEXTURE_2D, ttex, 0)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+            self.tmp_fbo = tfb
+            self.tmp_tex = ttex
+            self._textures.append(ttex)
+
+    def _frost_block(self, key, dxf, dyf, op):
+        """GPU 直绘版 18 系统毛玻璃：投影 -> 两遍高斯模糊当前 FBO 背景 -> 玻璃遮罩混合 -> 清晰图标。"""
+        if op <= 0.001:
+            return
+        ctx = self.ctx
+        GL = ctx['GL']
+        tw, TH = self.tw, self.TH
+        dx = dxf * tw
+        dy = dyf * TH
+        if (key + '_shadow') in self.ui_texs:
+            gl_draw_tex(ctx, self.ui_texs[key + '_shadow'], dx, dy, tw, TH, opacity=op)
+        glass = self.ui_texs.get(key + '_glass')
+        fr = ctx.get('frost')
+        if glass is not None and fr is not None and self.tmp_fbo is not None and self.tmp_tex is not None:
+            sigma = FROST_SIGMA_REF * TH / 1920.0
+            step = max(0.01, sigma / 4.0)
+            GL.glBindVertexArray(fr['vao'])
+            GL.glUseProgram(fr['prog'])
+            GL.glUniform2f(fr['u_res'], float(tw), float(TH))
+            GL.glUniform4f(fr['u_rect'], tw / 2.0, TH / 2.0, float(tw), float(TH))
+            GL.glUniform1f(fr['u_rot'], 0.0)
+            GL.glUniform1i(fr['u_tex'], 0)
+            GL.glUniform1i(fr['u_glass'], 1)
+            GL.glUniform1f(fr['u_step'], float(step))
+            GL.glUniform2f(fr['u_shift'], float(dx), float(dy))
+            GL.glUniform1f(fr['u_op'], float(op))
+            GL.glUniform1f(fr['u_mode'], 0.0 if key.startswith('home_') else 1.0)
+            # pass 1: 水平模糊（主 FBO -> 临时 FBO，不混合）
+            GL.glDisable(GL.GL_BLEND)
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.tmp_fbo)
+            GL.glViewport(0, 0, tw, TH)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.fbo_tex)
+            GL.glUniform1i(fr['u_pass'], 1)
+            GL.glUniform2f(fr['u_dir'], 1.0, 0.0)
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
+            # pass 2: 垂直模糊 + 玻璃遮罩混合（临时 FBO -> 主 FBO）
+            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, self.fbo)
+            GL.glViewport(0, 0, tw, TH)
+            GL.glEnable(GL.GL_BLEND)
+            GL.glBlendFuncSeparate(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA,
+                                   GL.GL_ONE, GL.GL_ONE_MINUS_SRC_ALPHA)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, self.tmp_tex)
+            GL.glActiveTexture(GL.GL_TEXTURE1)
+            GL.glBindTexture(GL.GL_TEXTURE_2D, glass)
+            GL.glUniform1i(fr['u_pass'], 2)
+            GL.glUniform2f(fr['u_dir'], 0.0, 1.0)
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, 6)
+            GL.glActiveTexture(GL.GL_TEXTURE0)
+            GL.glUseProgram(ctx['prog'])
+            GL.glBindVertexArray(ctx['vao'])
+            GL.glUniform2f(ctx['u_res'], float(tw), float(TH))
+        elif glass is not None:
+            gl_draw_tex(ctx, glass, dx, dy, tw, TH, opacity=op)
+        rim = self.ui_texs.get(key + '_rim')
+        if rim is not None:
+            gl_draw_tex(ctx, rim, dx, dy, tw, TH, opacity=op)
+        icons = self.ui_texs.get(key + '_icons')
+        if icons is not None:
+            gl_draw_tex(ctx, icons, dx, dy, tw, TH, opacity=op)
 
     def _prep_transition_gpu(self):
         items = []
@@ -4253,7 +12598,7 @@ class GpuDirectDevice:
         cached = self._state_cache.get(state)
         if cached is not None:
             return cached
-        if state == TRANS_STATE and self.pkg.get('has_transitions'):
+        if state == TRANS_STATE:
             items = self._prep_transition_gpu()
             self._state_cache[state] = items
             return items
@@ -4289,10 +12634,19 @@ class GpuDirectDevice:
 
     def _render_fbo(self, state, t):
         items = self._prep_gpu(state)
-        trans_on = (state == TRANS_STATE and self.pkg.get('has_transitions'))
+        trans_on = (state == TRANS_STATE)
+        unlock_on = trans_on
         if trans_on:
             sA, sB, te, trans_phase = transition_timeline(self.pkg, t)
-        lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+            u_phase, u_u = state_anim_ui_phase(self.pkg, t)
+            u_te = state_anim_wall_elapsed(self.pkg, te, sA, sB)
+            u_wf, u_wt = sA, sB
+            u_ops = _unlock_ui_ops(u_phase, u_u)
+            lock_op = desk_op = 0.0
+            dim = overlay_state_params(self.pkg, state, t)[2]
+        else:
+            lock_op, desk_op, dim = overlay_state_params(self.pkg, state, t)
+            trans_phase = False
         kdim = 1.0 - SLEEP_DIM_STRENGTH * max(0.0, min(1.0, dim))
         tint_dim = (kdim, kdim, kdim, 1.0)
         ctx = self.ctx
@@ -4311,7 +12665,11 @@ class GpuDirectDevice:
         GL.glBindVertexArray(ctx['vao'])
         for kind, obj in items:
             if kind == 'time':
-                if lock_op > 0.001 and 'time' in self.ui_texs:
+                if unlock_on:
+                    dxf, dyf, op = u_ops['time']
+                    if op > 0.001 and 'time' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['time'], dxf * tw, dyf * TH, tw, TH, opacity=op)
+                elif lock_op > 0.001 and 'time' in self.ui_texs:
                     gl_draw_tex(ctx, self.ui_texs['time'], 0, 0, tw, TH, opacity=lock_op)
                 continue
             if kind == 'static':
@@ -4319,7 +12677,10 @@ class GpuDirectDevice:
             else:
                 if kind == 'trans':
                     gi2, L, states, tex = obj
-                    if trans_phase:
+                    if unlock_on and u_phase in ('fwd', 'back'):
+                        w, h, x, y, op, rot = layer_geom_transition(
+                            self.pkg, gi2, L, states, u_wf, u_wt, u_te, t)
+                    elif trans_phase:
                         w, h, x, y, op, rot = layer_geom_transition(self.pkg, gi2, L, states, sA, sB, te, t)
                     else:
                         w, h, x, y, op, rot = layer_geom(L, states, sA, t)
@@ -4339,22 +12700,64 @@ class GpuDirectDevice:
                 gl_draw_tex(ctx, tex, cx - ww / 2, cy - hh / 2, ww, hh, opacity=op, rot=rot,
                             tint=tint_dim, bicubic=1)  # v9: 动态图层双三次采样，缩放不发糊
         if self.ui_texs:
-            if desk_op > 0.001:
-                gl_draw_tex(ctx, self.ui_texs['desk'], 0, 0, tw, TH, opacity=desk_op)
-            if lock_op > 0.001:
-                if 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
-                    gl_draw_tex(ctx, self.ui_texs['lock_rest'], 0, 0, tw, TH, opacity=lock_op)
-                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
-                    if _sop > 0.001:
-                        gl_draw_tex(ctx, self.ui_texs['status'], 0, 0, tw, TH, opacity=_sop)
-                elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
-                    gl_draw_tex(ctx, self.ui_texs['lock_aod'], 0, 0, tw, TH, opacity=lock_op)
-                    _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
-                    if _sop > 0.001:
-                        gl_draw_tex(ctx, self.ui_texs['status'], 0, 0, tw, TH, opacity=_sop)
-                else:
-                    gl_draw_tex(ctx, self.ui_texs['lock'], 0, 0, tw, TH, opacity=lock_op)
-            gl_draw_tex(ctx, self.ui_texs['hw'], 0, 0, tw, TH)
+            if unlock_on:
+                _dxf, _dyf, _op = u_ops['lock_rest']
+                if _op > 0.001:
+                    if 'lock_btn_glass' in self.ui_texs:
+                        self._frost_block('lock_btn', _dxf, _dyf, _op)
+                        if 'lock_bar' in self.ui_texs:
+                            gl_draw_tex(ctx, self.ui_texs['lock_bar'], _dxf * tw, _dyf * TH,
+                                        tw, TH, opacity=_op)
+                    elif 'lock_rest' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['lock_rest'], _dxf * tw, _dyf * TH,
+                                    tw, TH, opacity=_op)
+                for _k in ('status', 'desk'):
+                    if _k not in self.ui_texs:
+                        continue
+                    _dxf, _dyf, _op = u_ops[_k]
+                    if _k == 'status':
+                        _op *= max(0.0, 1.0 - max(0.0, min(1.0, dim)))
+                    if _op > 0.001:
+                        gl_draw_tex(ctx, self.ui_texs[_k], _dxf * tw, _dyf * TH, tw, TH, opacity=_op)
+                _dxf, _dyf, _op = u_ops['home_search']
+                if _op > 0.001:
+                    if 'home_search_glass' in self.ui_texs:
+                        self._frost_block('home_search', _dxf, _dyf, _op)
+                    elif 'home_search' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['home_search'], _dxf * tw, _dyf * TH,
+                                    tw, TH, opacity=_op)
+                _dxf, _dyf, _op = u_ops['home_icons']
+                if _op > 0.001 and 'home_icons' in self.ui_texs:
+                    gl_draw_tex(ctx, self.ui_texs['home_icons'], _dxf * tw, _dyf * TH,
+                                tw, TH, opacity=_op)
+                _dxf, _dyf, _op = u_ops['home_dock']
+                if _op > 0.001:
+                    if 'home_dock_glass' in self.ui_texs:
+                        self._frost_block('home_dock', _dxf, _dyf, _op)
+                    elif 'home_dock' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['home_dock'], _dxf * tw, _dyf * TH,
+                                    tw, TH, opacity=_op)
+                gl_draw_tex(ctx, self.ui_texs['hw'], 0, 0, tw, TH)
+            else:
+                if desk_op > 0.001:
+                    gl_draw_tex(ctx, self.ui_texs['desk'], 0, 0, tw, TH, opacity=desk_op)
+                if lock_op > 0.001:
+                    if 'lock_btn_glass' in self.ui_texs:
+                        self._frost_block('lock_btn', 0.0, 0.0, lock_op)
+                        if 'lock_bar' in self.ui_texs:
+                            gl_draw_tex(ctx, self.ui_texs['lock_bar'], 0, 0, tw, TH, opacity=lock_op)
+                    elif 'lock_rest' in self.ui_texs and 'status' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['lock_rest'], 0, 0, tw, TH, opacity=lock_op)
+                    elif 'lock_aod' in self.ui_texs and 'status' in self.ui_texs:
+                        gl_draw_tex(ctx, self.ui_texs['lock_aod'], 0, 0, tw, TH, opacity=lock_op)
+                    else:
+                        gl_draw_tex(ctx, self.ui_texs['lock'], 0, 0, tw, TH, opacity=lock_op)
+                    if ('lock_btn_glass' in self.ui_texs or 'lock_rest' in self.ui_texs
+                            or 'lock_aod' in self.ui_texs) and 'status' in self.ui_texs:
+                        _sop = lock_op * max(0.0, 1.0 - min(1.0, dim))
+                        if _sop > 0.001:
+                            gl_draw_tex(ctx, self.ui_texs['status'], 0, 0, tw, TH, opacity=_sop)
+                gl_draw_tex(ctx, self.ui_texs['hw'], 0, 0, tw, TH)
         GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
         if self.mipmap:
             GL.glBindTexture(GL.GL_TEXTURE_2D, self.fbo_tex)
@@ -4386,6 +12789,8 @@ class GpuDirectDevice:
                 arr = (GL.GLuint * len(self._textures))(*self._textures)
                 GL.glDeleteTextures(len(self._textures), arr)
             GL.glDeleteFramebuffers(1, ctypes.byref(self.fbo))
+            if getattr(self, 'tmp_fbo', None) is not None:
+                GL.glDeleteFramebuffers(1, ctypes.byref(self.tmp_fbo))
         except Exception:
             pass
         self._textures = []
@@ -4397,10 +12802,11 @@ def render_tendies_states(pkg_path, out_dir):
     os.makedirs(out_dir, exist_ok=True)
     out = {}
     for state in ('Locked', 'Unlock', 'Sleep'):
-        rgb = render_tendies_frame(pkg, state, 0.0)
+        rgb = render_tendies_frame(pkg, state, 0.0, preview=True)
         rgb.save(os.path.join(out_dir, '%s.jpg' % state), quality=92)
         out[state] = rgb
     return out, pkg['W'], pkg['H']
+
 
 
 # ---------------------------------------------------------------- 自测模式
@@ -4630,7 +13036,7 @@ def run_gui_tk():
         root.report_callback_exception = _tk_exc_hook
     except Exception:
         pass
-    root.title(APP_TITLE)
+    root.title(APP_FULL_TITLE)
     root.geometry('1360x900')
     root.minsize(1120, 720)
     root.configure(bg=BG)
@@ -4684,7 +13090,20 @@ def run_gui_tk():
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
-    ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
+    _title_row = ttk.Frame(left, style='Panel.TFrame')
+    _title_row.pack(fill='x')
+    ttk.Label(_title_row, text=APP_TITLE, style='Title.TLabel').pack(side='left')
+    _ver_lbl = tk.Label(_title_row, text='v' + APP_VERSION, bg=PANEL, fg=SUB,
+                        font=('Microsoft YaHei UI', 9), cursor='hand2')
+    _ver_lbl.pack(side='right', pady=(3, 0))
+    def _show_version_info(event=None):
+        try:
+            messagebox.showinfo('版本信息', '%s\n\n版本：v%s\n平台：%s' % (
+                APP_TITLE, APP_VERSION,
+                'Windows' if sys.platform.startswith('win') else ('macOS' if sys.platform == 'darwin' else sys.platform)))
+        except Exception:
+            pass
+    _ver_lbl.bind('<Button-1>', _show_version_info)
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
               style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(1, 3))
 
@@ -4707,9 +13126,8 @@ def run_gui_tk():
         cur = state_var.get()
         has_states = bool(state.get('states'))
         pkg_ = state.get('parsed')
-        has_tr = bool(pkg_ is not None and pkg_.get('has_transitions'))
         for _nm, _b in state_btns.items():
-            en = has_states and (_nm != TRANS_STATE or has_tr)
+            en = has_states
             try:
                 _b.configure(style='TabSel.TButton' if _nm == cur else 'Tab.TButton',
                              state='normal' if en else 'disabled')
@@ -4736,16 +13154,71 @@ def run_gui_tk():
         _sb = RoundButton(extra_state_box, text=_sname, style='Tab.TButton',
                           command=lambda n=_sname: _pick_state_btn(n),
                           state='disabled', height=26, radius=10)
-        _sb.pack(fill='x', pady=(0, 2))
+        _sb.pack(side='left', expand=True, fill='x', padx=(0 if _sname == TRIPLE_STATE else 3, 0))
         state_btns[_sname] = _sb
     _refresh_state_buttons()
+    _vf = ttk.Frame(left, style='Panel.TFrame')
+    _vf.pack(fill='x', pady=(2, 1))
+    ttk.Label(_vf, text='外观变体：').pack(side='left')
+    variant_var = tk.StringVar(value='默认')
+    _variant_labels = []
+    def _pick_variant(idx):
+        p_ = state.get('pkg_path')
+        if not p_ or not state.get('states'):
+            return
+        try:
+            idx = int(idx)
+            if idx < 0 or idx >= len(_variant_labels):
+                return
+            variant_var.set(_variant_labels[idx])
+            variant_btn.config(text=_variant_labels[idx] + '  ▾', state='normal')
+            if idx == int(state.get('variant_index', 0) or 0):
+                return
+            load_tendies_file(p_, variant=idx, password=state.get('pkg_pw'))
+        except Exception as e:
+            messagebox.showerror('切换外观变体失败', str(e))
+    def _open_variant_menu():
+        if len(_variant_labels) <= 1:
+            return
+        try:
+            _m = tk.Menu(_vf, tearoff=0)
+            _cur = int(state.get('variant_index', 0) or 0)
+            for _i, _lab in enumerate(_variant_labels):
+                _txt = ('✓ ' + _lab) if _i == _cur else ('    ' + _lab)
+                _m.add_command(label=_txt, command=lambda i=_i: _pick_variant(i))
+            _bx = variant_btn._canvas.winfo_rootx()
+            _by = variant_btn._canvas.winfo_rooty() + variant_btn._canvas.winfo_height()
+            _m.tk_popup(_bx, _by)
+        except Exception as e:
+            try:
+                _log('variant menu error: ' + str(e))
+            except Exception:
+                pass
+    variant_btn = RoundButton(_vf, text='默认', command=_open_variant_menu, height=28, radius=10)
+    variant_btn.pack(side='left', fill='x', expand=True, padx=(2, 0))
+    def _sync_variant_combo(pkg_=None):
+        try:
+            vals = (pkg_ or {}).get('variants') if pkg_ else None
+            if vals and len(vals) > 1:
+                labels = [str(v.get('label') or ('变体%d' % (i + 1))) for i, v in enumerate(vals)]
+                _variant_labels[:] = labels
+                cur = int(pkg_.get('variant_index', 0) or 0)
+                txt = labels[cur] if 0 <= cur < len(labels) else labels[0]
+                variant_var.set(txt)
+                variant_btn.config(text=txt + '  ▾', state='normal')
+            else:
+                _variant_labels[:] = []
+                variant_var.set('默认')
+                variant_btn.config(text='默认（无多外观）', state='disabled')
+        except Exception:
+            pass
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=30, radius=12)
     play_btn.pack(fill='x', pady=(0, 1))
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
         if pkg_ is not None and (pkg_.get('anim_count', 0) > 0 or
-                                 (pkg_.get('has_transitions') and state_var.get() == TRANS_STATE)):
+                                 state_var.get() == TRANS_STATE):
             try:
                 play_btn.config(state='normal',
                                 text='⏸ 暂停动画' if state.get('playing') else '▶ 播放动画')
@@ -4788,6 +13261,34 @@ def run_gui_tk():
 
     n_iph = len(IPHONE_DEVICES)
     n_ipad = len(IPAD_DEVICES)
+    _mismatch_warned = set()
+    def _warn_if_mismatch(indices=None):
+        try:
+            pkg_ = state.get('parsed')
+            if not pkg_ or not pkg_.get('_v2'):
+                return
+            fam = str(pkg_.get('family') or '').lower()
+            if fam not in ('iphone', 'ipad'):
+                return
+            if indices is None:
+                indices = [k for k, v in enumerate(dev_vars) if v.get()]
+            bad = any((fam == 'iphone' and k >= n_iph) or (fam == 'ipad' and k < n_iph) for k in indices)
+            if not bad:
+                return
+            key = (state.get('pkg_path') or state.get('src_name'), fam)
+            if key in _mismatch_warned:
+                return
+            _mismatch_warned.add(key)
+            if fam == 'iphone':
+                msg = '这个壁纸包是专为 iPhone 设计的。\n\n当前勾选了 iPad 机型，切换到 iPad 时可能会裁切、留边或显示不完整（不是渲染出错）。'
+            else:
+                msg = '这个壁纸包是专为 iPad 设计的。\n\n当前勾选了 iPhone 机型，切换到 iPhone 时可能会裁切或显示不完整（不是渲染出错）。'
+            try:
+                messagebox.showwarning('机型不匹配提醒', msg, parent=root)
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     tab_bar = ttk.Frame(left, style='Panel.TFrame')
     tab_bar.pack(fill='x', pady=(1, 2))
@@ -4865,6 +13366,7 @@ def run_gui_tk():
             def _on_toggle(i=idx):
                 if dev_vars[i].get():
                     _clear_other_group(i)
+                    _warn_if_mismatch([i])
                 refresh()
             cb = ttk.Checkbutton(row, text=dev[0], variable=dev_vars[idx], style='Dev.TCheckbutton',
                                  command=_on_toggle)
@@ -4881,6 +13383,8 @@ def run_gui_tk():
                     dev_vars[k].set(False)
             for k in range(s, s + c):
                 dev_vars[k].set(on)
+            if on:
+                _warn_if_mismatch(list(range(s, s + c)))
             refresh()
         ba = RoundButton(bf, text=title + ' 全选', command=lambda: _set_group(True), height=30, radius=11)
         ba.pack(side='left', expand=True, fill='x')
@@ -4937,9 +13441,11 @@ def run_gui_tk():
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    btn_export_state_anim = RoundButton(left, text='🎬 单机型状态动画（可批量）…',
+    exp_anim = ttk.Frame(left, style='Panel.TFrame')
+    exp_anim.pack(fill='x', pady=(0, 1))
+    btn_export_state_anim = RoundButton(exp_anim, text='🎬 状态动画(批量)…',
                                        command=lambda: export_state_anim_batch(), height=30, radius=12)
-    btn_export_state_anim.pack(fill='x', pady=(0, 1))
+    btn_export_state_anim.pack(side='left', expand=True, fill='x')
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(2, 0))
 
@@ -4987,7 +13493,11 @@ def run_gui_tk():
         if key in ui_cache:
             return ui_cache[key]
         W, H, top = dev[1], dev[2], dev[4]
-        ui_t = _ui_layer(W, H, top).resize((tw, TH), Image.LANCZOS) if with_ui else None
+        if with_ui:
+            _p = _ui_parts(tw, TH, top, pt_w=W)
+            ui_t = Image.alpha_composite(_p['hw'], _p['lock'])
+        else:
+            ui_t = None
         ui_cache[key] = ui_t
         return ui_t
 
@@ -4996,8 +13506,7 @@ def run_gui_tk():
         res = ui_cache.get(key)
         if res is None:
             W, H, top = dev[1], dev[2], dev[4]
-            parts = _ui_parts(W, H, top)
-            res = {k: v.resize((tw, TH), Image.LANCZOS) for k, v in parts.items()}
+            res = _ui_parts(tw, TH, top, pt_w=W)
             ui_cache[key] = res
         return res
 
@@ -5059,8 +13568,16 @@ def run_gui_tk():
         disp.putalpha(_get_mask_thumb(dev, tw, TH))
         return disp
 
-    def get_src():
-        return state['src']
+    def get_src(resolve=False):
+        src = state.get('src')
+        if isinstance(src, LazyStateFrames):
+            if not resolve:
+                return src
+            nm = state.get('cur_state') or 'Locked'
+            if nm not in LazyStateFrames.STATE_NAMES:
+                nm = 'Locked'
+            return src[nm]
+        return src
 
     def refresh():
         nonlocal placeholder
@@ -5231,7 +13748,7 @@ def run_gui_tk():
         if name == TRIPLE_STATE:
             _stop_play()
             return
-        is_trans = (name == TRANS_STATE and pkg.get('has_transitions'))
+        is_trans = (name == TRANS_STATE)
         if not is_trans and name not in ('Locked', 'Unlock', 'Sleep'):
             name = 'Locked'
         per = pkg['period'] or 1.0
@@ -5270,7 +13787,7 @@ def run_gui_tk():
                         except Exception:
                             pass
                     rend = None
-                    if state.get('gpu_available'):
+                    if state.get('gpu_available') and not pkg.get('use_cpu'):
                         try:
                             rend = GpuThumbRenderer(pkg, c['dev'], bw, bh, anchor, with_ui, c['TH'])
                         except Exception:
@@ -5296,8 +13813,7 @@ def run_gui_tk():
 
     def toggle_play():
         pkg = state.get('parsed')
-        if pkg is None or (pkg['anim_count'] <= 0 and
-                           not (pkg.get('has_transitions') and state_var.get() == TRANS_STATE)):
+        if pkg is None or (pkg['anim_count'] <= 0 and state_var.get() != TRANS_STATE):
             return
         if state_var.get() == TRIPLE_STATE:
             return
@@ -5313,6 +13829,11 @@ def run_gui_tk():
         img = Image.open(path).convert('RGB')
         state['src'] = img
         state['src_name'] = os.path.basename(path)
+        state.pop('pkg_path', None); state.pop('pkg_pw', None); state['variant_index'] = 0
+        try:
+            _sync_variant_combo(None)
+        except Exception:
+            pass
         state['states'] = None
         state['parsed'] = None
         state['playing'] = False
@@ -5338,13 +13859,13 @@ def run_gui_tk():
         except Exception as e:
             messagebox.showerror('打开失败', str(e))
 
-    def load_tendies_file(p):
+    def load_tendies_file(p, variant=None, password=None):
         state['playing'] = False
         state.pop('after_id', None)
-        pw = os.environ.get('WALLSIM_TEST_TENDIEX_PW')
+        pw = password if password is not None else os.environ.get('WALLSIM_TEST_TENDIEX_PW')
         while True:
             try:
-                pkg = parse_tendies(p, password=pw)
+                pkg = parse_tendies(p, password=pw, variant=variant)
                 break
             except TendiexPasswordRequired:
                 pw = simpledialog.askstring('tendiex 密码', '这个 .tendiex 包已加密，请输入密码：',
@@ -5357,19 +13878,24 @@ def run_gui_tk():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
+        # v1.3.25/26: 懒加载三态高清帧，避免导入复杂包时同步渲染三张 3× 大图卡住界面
+        states = LazyStateFrames(pkg)
         pw, ph = pkg['W'], pkg['H']
         state['parsed'] = pkg
         state['states'] = states
         state['cur_state'] = 'Locked'
         state_var.set('Locked')
         _refresh_state_buttons()
-        state['src'] = states['Locked']
+        state['src'] = states
         state['src_name'] = os.path.basename(p)
         state['pkg_path'] = p
-        if pkg['anim_count'] > 0 or pkg.get('has_transitions'):
+        state['pkg_pw'] = pw
+        state['variant_index'] = int(pkg.get('variant_index', 0) or 0)
+        _sync_variant_combo(pkg)
+        _warn_if_mismatch()
+        if pkg['anim_count'] > 0 or bool(state.get('states')):
             play_btn.config(state='normal', text='▶ 播放动画')
-            extra = '，含状态动画' if pkg.get('has_transitions') else ''
+            extra = '，含状态动画（上滑解锁/全天候）'
             src_lbl.config(text='壁纸包：%s（%d×%d pt，%d 条动画，周期 %.1fs%s）'
                            % (os.path.basename(p), pw, ph, pkg['anim_count'], pkg['period'], extra))
         else:
@@ -5393,7 +13919,7 @@ def run_gui_tk():
             name = state_var.get()
             if name == TRANS_STATE:
                 pkg = state.get('parsed')
-                if pkg is not None and pkg.get('has_transitions'):
+                if pkg is not None:
                     state['t_frozen'] = 0.0
                     state['t0'] = time.monotonic()
                     was_playing = bool(state.get('playing'))
@@ -5415,7 +13941,11 @@ def run_gui_tk():
                 _update_play_btn_state()
                 refresh()
             elif name in state['states']:
-                state['src'] = state['states'][name]
+                # v1.3.25/26: states 为 LazyStateFrames 时保持懒加载哨兵，避免切换状态触发 3× 大图渲染
+                if isinstance(state['states'], LazyStateFrames):
+                    state['src'] = state['states']
+                else:
+                    state['src'] = state['states'][name]
                 state['cur_state'] = name
                 if state.get('playing'):
                     # 播放中不重建卡片控件，下一帧由 _tick_play 按新状态重渲染，切换更顺滑
@@ -5426,7 +13956,13 @@ def run_gui_tk():
         _refresh_state_buttons()
 
     def export_sheet():
-        src = get_src()
+        if isinstance(state.get('src'), LazyStateFrames) and not state.get('playing'):
+            try:
+                stat_lbl.config(text='正在渲染当前状态高清帧…')
+                stat_lbl.update_idletasks()
+            except Exception:
+                pass
+        src = get_src(resolve=True)
         if src is None:
             messagebox.showinfo('提示', '先打开一张预览图或 .tendies / .tendiex 包')
             return
@@ -5506,7 +14042,8 @@ def run_gui_tk():
             messagebox.showerror('导出失败', str(e))
 
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_export_state_anim):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video,
+                   btn_export_state_anim):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -5597,18 +14134,19 @@ def run_gui_tk():
 
     # ---- 拖放打开文件（Windows）
     def export_state_anim_batch(paths=None, outdir=None):
-        """单机型状态动画导出（可批量）：多选 .tendies / .tendiex 壁纸包，每个包导出一段
-        锁屏→解锁→回锁→全天候→回锁 循环视频到指定文件夹。"""
+        """单机型状态动画导出（可批量）：锁屏 → 上滑解锁（桌面图标/Dock）→ 下滑回锁 → 全天候 → 回锁。"""
+        anim_cn = '状态动画'
+        anim_cycle = '锁屏 → 上滑解锁 → 桌面 → 回锁 → 全天候 → 回锁'
         if paths is None and outdir is None:
-            messagebox.showinfo('单机型状态动画（可批量）使用方法',
+            messagebox.showinfo('单机型%s（可批量）使用方法' % anim_cn,
                 '使用步骤：\n'
                 '1. 先在左侧机型列表里只勾选 1 个机型（一次只导出一个机型）；\n'
                 '2. 点击“确定”后，在文件选择窗口按住 Ctrl 逐个点选，或按住 Shift 连选多个 .tendies / .tendiex 壁纸包；\n'
-                '3. 选择保存文件夹后，程序会为每个壁纸包各导出一段「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」循环视频（MP4，无编码器时回退 GIF）。\n\n'
-                '提示：加密 .tendiex 会逐个提示输入密码，取消即跳过该文件；同名文件自动加 _2。')
+                '3. 选择保存文件夹后，程序会为每个壁纸包各导出一段「%s」循环视频（MP4，无编码器时回退 GIF）。\n\n'
+                '提示：加密 .tendiex 会逐个提示输入密码，取消即跳过该文件；同名文件自动加 _2。' % anim_cycle)
         if state.get('_exporting_video'):
             return
-        dev = _sel_one_dev('单机型状态动画')
+        dev = _sel_one_dev('单机型%s' % anim_cn)
         if dev is None:
             return
         if paths is None:
@@ -5618,7 +14156,7 @@ def run_gui_tk():
             if not init_dir or not os.path.isdir(init_dir):
                 init_dir = os.path.join(os.path.expanduser('~'), 'Desktop')
             paths = filedialog.askopenfilenames(
-                title='选择要导出状态动画的壁纸包（可多选）', initialdir=init_dir,
+                title='选择要导出%s的壁纸包（可多选）' % anim_cn, initialdir=init_dir,
                 filetypes=[('tendies / tendiex 壁纸包', '*.tendies *.tendiex'), ('所有文件', '*.*')])
             if not paths:
                 return
@@ -5626,7 +14164,7 @@ def run_gui_tk():
         if outdir is None:
             first_dir = os.path.dirname(paths[0]) if paths else ''
             outdir = filedialog.askdirectory(
-                title='选择状态动画保存文件夹（每个壁纸导出一个视频）',
+                title='选择%s保存文件夹（每个壁纸导出一个视频）' % anim_cn,
                 initialdir=first_dir if os.path.isdir(first_dir) else os.path.expanduser('~'))
             if not outdir:
                 return
@@ -5673,7 +14211,7 @@ def run_gui_tk():
 
         state['_exporting_video'] = True
         _set_export_btns(False)
-        stat_lbl.config(text='正在导出单机型状态动画 1/%d…' % len(items))
+        stat_lbl.config(text='正在导出单机型%s 1/%d…' % (anim_cn, len(items)))
         q = queue.Queue()
         job = dict(anchor=anchor_var.get(), ui=bool(ui_var.get()))
         _cancel_ev = threading.Event()
@@ -5718,8 +14256,8 @@ def run_gui_tk():
             results, errs = payload[1], payload[2]
             all_errs = list(parse_errors) + list(errs)
             if results:
-                stat_lbl.config(text='已导出 %d 个状态动画：%s' % (len(results), outdir))
-                lines = ['已导出 %d 个单机型状态动画：' % len(results), outdir, '']
+                stat_lbl.config(text='已导出 %d 个%s：%s' % (len(results), anim_cn, outdir))
+                lines = ['已导出 %d 个单机型%s：' % (len(results), anim_cn), outdir, '']
                 for _out, _base, _note in results[:12]:
                     lines.append('• %s — %s' % (os.path.basename(_out), _note))
                 if len(results) > 12:
@@ -5729,7 +14267,7 @@ def run_gui_tk():
                     lines.append('跳过/失败 %d 个：' % len(all_errs))
                     for _p, _m in all_errs[:6]:
                         lines.append('• %s：%s' % (os.path.basename(_p), _m))
-                messagebox.showinfo('单机型状态动画导出完成', '\n'.join(lines))
+                messagebox.showinfo('单机型%s导出完成' % anim_cn, '\n'.join(lines))
             else:
                 stat_lbl.config(text='导出失败')
                 msg = '没有成功导出视频。'
@@ -5812,7 +14350,7 @@ def run_gui_tk():
     # 启动时不自动加载任何壁纸，保持空状态等用户拖入或打开
     _test_pkg = os.environ.get('WALLSIM_TEST_PKG')
     if _test_pkg:
-        root.after(300, lambda: _handle_dropped(_test_pkg))
+        root.after(int(os.environ.get('WALLSIM_TEST_PKG_AT', '300')), lambda: _handle_dropped(_test_pkg))
     _test_state = os.environ.get('WALLSIM_TEST_STATE')
     if _test_state:
         for _sti, _stn in enumerate(_test_state.split(',')):
@@ -5865,7 +14403,7 @@ def run_gui_direct():
     except Exception:
         pass
     _DIRECT_LEAK['root'] = root
-    root.title(APP_TITLE)
+    root.title(APP_FULL_TITLE)
     root.geometry('1360x900')
     root.minsize(1120, 720)
     root.configure(bg=BG)
@@ -5922,7 +14460,20 @@ def run_gui_direct():
     left.pack(side='left', fill='y')
     left.pack_propagate(False)
 
-    ttk.Label(left, text='壁纸机型模拟器', style='Title.TLabel').pack(anchor='w')
+    _title_row = ttk.Frame(left, style='Panel.TFrame')
+    _title_row.pack(fill='x')
+    ttk.Label(_title_row, text=APP_TITLE, style='Title.TLabel').pack(side='left')
+    _ver_lbl = tk.Label(_title_row, text='v' + APP_VERSION, bg=PANEL, fg=SUB,
+                        font=('Microsoft YaHei UI', 9), cursor='hand2')
+    _ver_lbl.pack(side='right', pady=(3, 0))
+    def _show_version_info(event=None):
+        try:
+            messagebox.showinfo('版本信息', '%s\n\n版本：v%s\n平台：%s' % (
+                APP_TITLE, APP_VERSION,
+                'Windows' if sys.platform.startswith('win') else ('macOS' if sys.platform == 'darwin' else sys.platform)))
+        except Exception:
+            pass
+    _ver_lbl.bind('<Button-1>', _show_version_info)
     ttk.Label(left, text='拖入 .tendies / .tendiex / 预览图，查看各机型裁切效果',
               style='Sub.TLabel', wraplength=290, justify='left').pack(anchor='w', pady=(1, 3))
 
@@ -5945,9 +14496,8 @@ def run_gui_direct():
         cur = state_var.get()
         has_states = bool(state.get('states'))
         pkg_ = state.get('parsed')
-        has_tr = bool(pkg_ is not None and pkg_.get('has_transitions'))
         for _nm, _b in state_btns.items():
-            en = has_states and (_nm != TRANS_STATE or has_tr)
+            en = has_states
             try:
                 _b.configure(style='TabSel.TButton' if _nm == cur else 'Tab.TButton',
                              state='normal' if en else 'disabled')
@@ -5974,16 +14524,71 @@ def run_gui_direct():
         _sb = RoundButton(extra_state_box, text=_sname, style='Tab.TButton',
                           command=lambda n=_sname: _pick_state_btn(n),
                           state='disabled', height=26, radius=10)
-        _sb.pack(fill='x', pady=(0, 2))
+        _sb.pack(side='left', expand=True, fill='x', padx=(0 if _sname == TRIPLE_STATE else 3, 0))
         state_btns[_sname] = _sb
     _refresh_state_buttons()
+    _vf = ttk.Frame(left, style='Panel.TFrame')
+    _vf.pack(fill='x', pady=(2, 1))
+    ttk.Label(_vf, text='外观变体：').pack(side='left')
+    variant_var = tk.StringVar(value='默认')
+    _variant_labels = []
+    def _pick_variant(idx):
+        p_ = state.get('pkg_path')
+        if not p_ or not state.get('states'):
+            return
+        try:
+            idx = int(idx)
+            if idx < 0 or idx >= len(_variant_labels):
+                return
+            variant_var.set(_variant_labels[idx])
+            variant_btn.config(text=_variant_labels[idx] + '  ▾', state='normal')
+            if idx == int(state.get('variant_index', 0) or 0):
+                return
+            load_tendies_file(p_, variant=idx, password=state.get('pkg_pw'))
+        except Exception as e:
+            messagebox.showerror('切换外观变体失败', str(e))
+    def _open_variant_menu():
+        if len(_variant_labels) <= 1:
+            return
+        try:
+            _m = tk.Menu(_vf, tearoff=0)
+            _cur = int(state.get('variant_index', 0) or 0)
+            for _i, _lab in enumerate(_variant_labels):
+                _txt = ('✓ ' + _lab) if _i == _cur else ('    ' + _lab)
+                _m.add_command(label=_txt, command=lambda i=_i: _pick_variant(i))
+            _bx = variant_btn._canvas.winfo_rootx()
+            _by = variant_btn._canvas.winfo_rooty() + variant_btn._canvas.winfo_height()
+            _m.tk_popup(_bx, _by)
+        except Exception as e:
+            try:
+                _log('variant menu error: ' + str(e))
+            except Exception:
+                pass
+    variant_btn = RoundButton(_vf, text='默认', command=_open_variant_menu, height=28, radius=10)
+    variant_btn.pack(side='left', fill='x', expand=True, padx=(2, 0))
+    def _sync_variant_combo(pkg_=None):
+        try:
+            vals = (pkg_ or {}).get('variants') if pkg_ else None
+            if vals and len(vals) > 1:
+                labels = [str(v.get('label') or ('变体%d' % (i + 1))) for i, v in enumerate(vals)]
+                _variant_labels[:] = labels
+                cur = int(pkg_.get('variant_index', 0) or 0)
+                txt = labels[cur] if 0 <= cur < len(labels) else labels[0]
+                variant_var.set(txt)
+                variant_btn.config(text=txt + '  ▾', state='normal')
+            else:
+                _variant_labels[:] = []
+                variant_var.set('默认')
+                variant_btn.config(text='默认（无多外观）', state='disabled')
+        except Exception:
+            pass
     play_btn = RoundButton(left, text='▶ 播放动画', command=lambda: toggle_play(), state='disabled', height=30, radius=12)
     play_btn.pack(fill='x', pady=(0, 1))
 
     def _update_play_btn_state():
         pkg_ = state.get('parsed')
         if pkg_ is not None and (pkg_.get('anim_count', 0) > 0 or
-                                 (pkg_.get('has_transitions') and state_var.get() == TRANS_STATE)):
+                                 state_var.get() == TRANS_STATE):
             try:
                 play_btn.config(state='normal',
                                 text='⏸ 暂停动画' if state.get('playing') else '▶ 播放动画')
@@ -6031,6 +14636,34 @@ def run_gui_direct():
 
     n_iph = len(IPHONE_DEVICES)
     n_ipad = len(IPAD_DEVICES)
+    _mismatch_warned = set()
+    def _warn_if_mismatch(indices=None):
+        try:
+            pkg_ = state.get('parsed')
+            if not pkg_ or not pkg_.get('_v2'):
+                return
+            fam = str(pkg_.get('family') or '').lower()
+            if fam not in ('iphone', 'ipad'):
+                return
+            if indices is None:
+                indices = [k for k, v in enumerate(dev_vars) if v.get()]
+            bad = any((fam == 'iphone' and k >= n_iph) or (fam == 'ipad' and k < n_iph) for k in indices)
+            if not bad:
+                return
+            key = (state.get('pkg_path') or state.get('src_name'), fam)
+            if key in _mismatch_warned:
+                return
+            _mismatch_warned.add(key)
+            if fam == 'iphone':
+                msg = '这个壁纸包是专为 iPhone 设计的。\n\n当前勾选了 iPad 机型，切换到 iPad 时可能会裁切、留边或显示不完整（不是渲染出错）。'
+            else:
+                msg = '这个壁纸包是专为 iPad 设计的。\n\n当前勾选了 iPhone 机型，切换到 iPhone 时可能会裁切或显示不完整（不是渲染出错）。'
+            try:
+                messagebox.showwarning('机型不匹配提醒', msg, parent=root)
+            except Exception:
+                pass
+        except Exception:
+            pass
 
     tab_bar = ttk.Frame(left, style='Panel.TFrame')
     tab_bar.pack(fill='x', pady=(1, 2))
@@ -6075,6 +14708,7 @@ def run_gui_direct():
     def _on_toggle(i):
         if dev_vars[i].get():
             _clear_other_group(i)
+            _warn_if_mismatch([i])
         refresh(reset_scroll=False)
 
     def _set_group(on, start, count):
@@ -6086,6 +14720,8 @@ def run_gui_direct():
         for k in range(start, start + count):
             if bool(dev_vars[k].get()) != bool(on):
                 dev_vars[k].set(on)
+        if on:
+            _warn_if_mismatch(list(range(start, start + count)))
         refresh(reset_scroll=False)
 
     def _ensure_group(which):
@@ -6192,9 +14828,11 @@ def run_gui_direct():
     btn_export_states.pack(side='left', expand=True, fill='x')
     btn_export_video = RoundButton(exp2, text='🎬 视频…', command=lambda: export_video(), height=32, radius=12)
     btn_export_video.pack(side='left', expand=True, fill='x', padx=(6, 0))
-    btn_export_state_anim = RoundButton(left, text='🎬 单机型状态动画（可批量）…',
+    exp_anim = ttk.Frame(left, style='Panel.TFrame')
+    exp_anim.pack(fill='x', pady=(0, 1))
+    btn_export_state_anim = RoundButton(exp_anim, text='🎬 状态动画(批量)…',
                                        command=lambda: export_state_anim_batch(), height=30, radius=12)
-    btn_export_state_anim.pack(fill='x', pady=(0, 1))
+    btn_export_state_anim.pack(side='left', expand=True, fill='x')
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=290)
     stat_lbl.pack(anchor='w', pady=(2, 0))
 
@@ -6228,6 +14866,8 @@ def run_gui_direct():
     user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
     user32.GetAncestor.argtypes = [wintypes.HWND, ctypes.c_uint]
     user32.GetAncestor.restype = wintypes.HWND
+    user32.GetParent.argtypes = [wintypes.HWND]
+    user32.GetParent.restype = wintypes.HWND
     user32.BringWindowToTop.argtypes = [wintypes.HWND]
     user32.BringWindowToTop.restype = wintypes.BOOL
     user32.SetForegroundWindow.argtypes = [wintypes.HWND]
@@ -6363,7 +15003,7 @@ def run_gui_direct():
     gl_w = max(64, rc.right)
     gl_h = max(64, rc.bottom)
 
-    gl_win = pyglet.window.Window(width=gl_w, height=gl_h, caption=APP_TITLE,
+    gl_win = pyglet.window.Window(width=gl_w, height=gl_h, caption=APP_FULL_TITLE,
                                   resizable=False,
                                   style=pyglet.window.Window.WINDOW_STYLE_BORDERLESS,
                                   visible=False, vsync=False, file_drops=True)
@@ -6706,15 +15346,26 @@ def run_gui_direct():
         z = dict(idx=cell['idx'], dev=dev, kind='pkg' if pkg is not None else 'img',
                  scale=1.0, ox=0.0, oy=0.0, rend=None, tex=None, tw=cell['tw'], TH=cell['TH'], tstate=tstate)
         if pkg is not None:
-            rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor_var.get(),
-                                   bool(ui_var.get()), zth, prefer_orig=True, mipmap=True)
-            if pkg.get('has_transitions') and state_var.get() == TRANS_STATE:
+            if pkg.get('use_cpu'):
+                rend = CpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor_var.get(),
+                                       bool(ui_var.get()), zth, prefer_orig=True, mipmap=True,
+                                       allow_live_lowres=True)
+            else:
+                rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor_var.get(),
+                                       bool(ui_var.get()), zth, prefer_orig=True, mipmap=True)
+            if state_var.get() == TRANS_STATE:
                 try:
                     rend._prep_gpu(TRANS_STATE)
                     state['t0'] = time.monotonic()
                 except Exception:
                     pass
             z.update(rend=rend, tw=rend.tw, TH=rend.TH)
+            try:
+                if hasattr(rend, 'set_fit_live_th'):
+                    _fzw, _fzh, _cfx0, _cfy0 = zoom_metrics(z)
+                    rend.set_fit_live_th(_fzh)
+            except Exception:
+                pass
         else:
             src = state['src']
             im = fast_thumb(src, bw, bh, dev, anchor_var.get(), bool(ui_var.get()), zth)
@@ -6805,7 +15456,11 @@ def run_gui_direct():
         if key in ui_thumb_cache:
             return ui_thumb_cache[key]
         W, H, top = dev[1], dev[2], dev[4]
-        ui_t = _ui_layer(W, H, top).resize((tw, TH), Image.LANCZOS) if with_ui else None
+        if with_ui:
+            _p = _ui_parts(tw, TH, top, pt_w=W)
+            ui_t = Image.alpha_composite(_p['hw'], _p['lock'])
+        else:
+            ui_t = None
         ui_thumb_cache[key] = ui_t
         return ui_t
 
@@ -6910,7 +15565,10 @@ def run_gui_direct():
                 key = (id(pkg), idx, bw, bh, anchor, with_ui, TH_use, orient)
                 rend = gpu_cache.get(key)
                 if rend is None or getattr(rend, '_closed', False):
-                    rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
+                    if pkg.get('use_cpu'):
+                        rend = CpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
+                    else:
+                        rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
                     gpu_cache[key] = rend
                 gcells = []
                 for ci, st in enumerate(STATE_ORDER):
@@ -6952,6 +15610,9 @@ def run_gui_direct():
             _per_w = max(120.0, (_usable_w - _gap_x * (n_sel - 1)) / float(n_sel))
         else:
             _per_w = max(120.0, _usable_w - 34.0)
+        # v1.3.28: 动画播放时每张卡片分到的内部渲染像素预算；1 张卡片更清晰，2~3 张保证流畅
+        _live_budget = (max(65000, int(200000 / max(1, n_sel))) if n_sel <= 3
+                        else LIVE_RICH_PIXEL_BUDGET)
         for idx, dev in sel:
             name, W, H, sc, top = dev
             _th_by_w = int(max(140, _per_w * H / float(W)))
@@ -6974,10 +15635,14 @@ def run_gui_direct():
                 key = (id(pkg), idx, bw, bh, anchor, with_ui, TH_use, orient)
                 rend = gpu_cache.get(key)
                 if rend is None or getattr(rend, '_closed', False):
-                    rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
+                    if pkg.get('use_cpu'):
+                        rend = CpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use,
+                                               live_budget=_live_budget)
+                    else:
+                        rend = GpuDirectDevice(gl_ctx, pkg, dev, bw, bh, anchor, with_ui, TH_use)
                     gpu_cache[key] = rend
-                if pkg.get('has_transitions') and state_var.get() == TRANS_STATE:
-                    # 预合成过渡图层纹理，避免首帧合成耗时把动画时间轴吃掉（多机型时可达数秒）
+                if state_var.get() == TRANS_STATE:
+                    # 预合成过渡/解锁 UI 图层纹理，避免首帧合成耗时把动画时间轴吃掉（多机型时可达数秒）
                     try:
                         rend._prep_gpu(TRANS_STATE)
                     except Exception:
@@ -7012,8 +15677,7 @@ def run_gui_direct():
 
     def toggle_play():
         pkg = state.get('parsed')
-        if pkg is None or (pkg['anim_count'] <= 0 and
-                           not (pkg.get('has_transitions') and state_var.get() == TRANS_STATE)):
+        if pkg is None or (pkg['anim_count'] <= 0 and state_var.get() != TRANS_STATE):
             return
         if state['playing']:
             _stop_play()
@@ -7034,6 +15698,11 @@ def run_gui_direct():
         last_cfg[0] = None
         state['src'] = img
         state['src_name'] = os.path.basename(path)
+        state.pop('pkg_path', None); state.pop('pkg_pw', None); state['variant_index'] = 0
+        try:
+            _sync_variant_combo(None)
+        except Exception:
+            pass
         state['states'] = None
         state['parsed'] = None
         state['playing'] = False
@@ -7060,14 +15729,14 @@ def run_gui_direct():
         except Exception as e:
             messagebox.showerror('打开失败', str(e))
 
-    def load_tendies_file(p):
+    def load_tendies_file(p, variant=None, password=None):
         nonlocal last_cfg
         close_zoom()
         state['playing'] = False
-        pw = os.environ.get('WALLSIM_TEST_TENDIEX_PW')
+        pw = password if password is not None else os.environ.get('WALLSIM_TEST_TENDIEX_PW')
         while True:
             try:
-                pkg = parse_tendies(p, password=pw)
+                pkg = parse_tendies(p, password=pw, variant=variant)
                 break
             except TendiexPasswordRequired:
                 pw = simpledialog.askstring('tendiex 密码', '这个 .tendiex 包已加密，请输入密码：',
@@ -7080,7 +15749,8 @@ def run_gui_direct():
                                             show='*', parent=root)
                 if pw is None:
                     return
-        states = {s: render_tendies_frame(pkg, s, 0.0, scale=STATE_CACHE_SCALE) for s in ('Locked', 'Unlock', 'Sleep')}
+        # v1.3.25/26: 懒加载三态高清帧，避免导入复杂包时同步渲染三张 3× 大图卡住界面
+        states = LazyStateFrames(pkg)
         pw, ph = pkg['W'], pkg['H']
         clear_img_cache()
         clear_gpu_cache()
@@ -7091,12 +15761,16 @@ def run_gui_direct():
         state['t_frozen'] = 0.0
         state_var.set('Locked')
         _refresh_state_buttons()
-        state['src'] = states['Locked']
+        state['src'] = states
         state['src_name'] = os.path.basename(p)
         state['pkg_path'] = p
-        if pkg['anim_count'] > 0 or pkg.get('has_transitions'):
+        state['pkg_pw'] = pw
+        state['variant_index'] = int(pkg.get('variant_index', 0) or 0)
+        _sync_variant_combo(pkg)
+        _warn_if_mismatch()
+        if pkg['anim_count'] > 0 or bool(state.get('states')):
             play_btn.config(state='normal', text='▶ 播放动画')
-            extra = '，含状态动画' if pkg.get('has_transitions') else ''
+            extra = '，含状态动画（上滑解锁/全天候）'
             src_lbl.config(text='壁纸包：%s（%d×%d pt，%d 条动画，周期 %.1fs%s）'
                            % (os.path.basename(p), pw, ph, pkg['anim_count'], pkg['period'], extra))
         else:
@@ -7120,7 +15794,7 @@ def run_gui_direct():
             name = state_var.get()
             if name == TRANS_STATE:
                 pkg = state.get('parsed')
-                if pkg is not None and pkg.get('has_transitions'):
+                if pkg is not None:
                     state['t_frozen'] = 0.0
                     state['t0'] = time.monotonic()
                     state['playing'] = True
@@ -7154,7 +15828,11 @@ def run_gui_direct():
                 refresh(reset_scroll=False)
             elif name in state['states']:
                 was_triple = bool(state.get('triple_view'))
-                state['src'] = state['states'][name]
+                # v1.3.25/26: states 为 LazyStateFrames 时保持懒加载哨兵，避免切换状态触发 3× 大图渲染
+                if isinstance(state['states'], LazyStateFrames):
+                    state['src'] = state['states']
+                else:
+                    state['src'] = state['states'][name]
                 state['cur_state'] = name
                 state['t_frozen'] = 0.0
                 if state.get('zoom') is not None and state['zoom'].get('tstate') == TRANS_STATE:
@@ -7169,6 +15847,15 @@ def run_gui_direct():
 
     def export_sheet():
         src = state['src']
+        if isinstance(src, LazyStateFrames):
+            if not state.get('playing'):
+                try:
+                    stat_lbl.config(text='正在渲染当前状态高清帧…')
+                    stat_lbl.update_idletasks()
+                except Exception:
+                    pass
+            nm = state_var.get() if state_var.get() in LazyStateFrames.STATE_NAMES else 'Locked'
+            src = src[nm]
         bw = int(state['base_w']); bh = int(state['base_h'])
         if src is None:
             messagebox.showinfo('提示', '先打开一张预览图或 .tendies / .tendiex 包')
@@ -7245,7 +15932,8 @@ def run_gui_direct():
             messagebox.showerror('导出失败', str(e))
 
     def _set_export_btns(enabled):
-        for _b in (btn_export_sheet, btn_export_states, btn_export_video, btn_export_state_anim):
+        for _b in (btn_export_sheet, btn_export_states, btn_export_video,
+                   btn_export_state_anim):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -7335,18 +16023,19 @@ def run_gui_direct():
         root.after(60, _poll)
 
     def export_state_anim_batch(paths=None, outdir=None):
-        """单机型状态动画导出（可批量）：多选 .tendies / .tendiex 壁纸包，每个包导出一段
-        锁屏→解锁→回锁→全天候→回锁 循环视频到指定文件夹。"""
+        """单机型状态动画导出（可批量）：锁屏 → 上滑解锁（桌面图标/Dock）→ 下滑回锁 → 全天候 → 回锁。"""
+        anim_cn = '状态动画'
+        anim_cycle = '锁屏 → 上滑解锁 → 桌面 → 回锁 → 全天候 → 回锁'
         if paths is None and outdir is None:
-            messagebox.showinfo('单机型状态动画（可批量）使用方法',
+            messagebox.showinfo('单机型%s（可批量）使用方法' % anim_cn,
                 '使用步骤：\n'
                 '1. 先在左侧机型列表里只勾选 1 个机型（一次只导出一个机型）；\n'
                 '2. 点击“确定”后，在文件选择窗口按住 Ctrl 逐个点选，或按住 Shift 连选多个 .tendies / .tendiex 壁纸包；\n'
-                '3. 选择保存文件夹后，程序会为每个壁纸包各导出一段「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」循环视频（MP4，无编码器时回退 GIF）。\n\n'
-                '提示：加密 .tendiex 会逐个提示输入密码，取消即跳过该文件；同名文件自动加 _2。')
+                '3. 选择保存文件夹后，程序会为每个壁纸包各导出一段「%s」循环视频（MP4，无编码器时回退 GIF）。\n\n'
+                '提示：加密 .tendiex 会逐个提示输入密码，取消即跳过该文件；同名文件自动加 _2。' % anim_cycle)
         if state.get('_exporting_video'):
             return
-        dev = _sel_one_dev('单机型状态动画')
+        dev = _sel_one_dev('单机型%s' % anim_cn)
         if dev is None:
             return
         if paths is None:
@@ -7356,7 +16045,7 @@ def run_gui_direct():
             if not init_dir or not os.path.isdir(init_dir):
                 init_dir = os.path.join(os.path.expanduser('~'), 'Desktop')
             paths = filedialog.askopenfilenames(
-                title='选择要导出状态动画的壁纸包（可多选）', initialdir=init_dir,
+                title='选择要导出%s的壁纸包（可多选）' % anim_cn, initialdir=init_dir,
                 filetypes=[('tendies / tendiex 壁纸包', '*.tendies *.tendiex'), ('所有文件', '*.*')])
             if not paths:
                 return
@@ -7364,7 +16053,7 @@ def run_gui_direct():
         if outdir is None:
             first_dir = os.path.dirname(paths[0]) if paths else ''
             outdir = filedialog.askdirectory(
-                title='选择状态动画保存文件夹（每个壁纸导出一个视频）',
+                title='选择%s保存文件夹（每个壁纸导出一个视频）' % anim_cn,
                 initialdir=first_dir if os.path.isdir(first_dir) else os.path.expanduser('~'))
             if not outdir:
                 return
@@ -7411,7 +16100,7 @@ def run_gui_direct():
 
         state['_exporting_video'] = True
         _set_export_btns(False)
-        stat_lbl.config(text='正在导出单机型状态动画 1/%d…' % len(items))
+        stat_lbl.config(text='正在导出单机型%s 1/%d…' % (anim_cn, len(items)))
         q = queue.Queue()
         job = dict(anchor=anchor_var.get(), ui=bool(ui_var.get()))
         _cancel_ev = threading.Event()
@@ -7456,8 +16145,8 @@ def run_gui_direct():
             results, errs = payload[1], payload[2]
             all_errs = list(parse_errors) + list(errs)
             if results:
-                stat_lbl.config(text='已导出 %d 个状态动画：%s' % (len(results), outdir))
-                lines = ['已导出 %d 个单机型状态动画：' % len(results), outdir, '']
+                stat_lbl.config(text='已导出 %d 个%s：%s' % (len(results), anim_cn, outdir))
+                lines = ['已导出 %d 个单机型%s：' % (len(results), anim_cn), outdir, '']
                 for _out, _base, _note in results[:12]:
                     lines.append('• %s — %s' % (os.path.basename(_out), _note))
                 if len(results) > 12:
@@ -7467,7 +16156,7 @@ def run_gui_direct():
                     lines.append('跳过/失败 %d 个：' % len(all_errs))
                     for _p, _m in all_errs[:6]:
                         lines.append('• %s：%s' % (os.path.basename(_p), _m))
-                messagebox.showinfo('单机型状态动画导出完成', '\n'.join(lines))
+                messagebox.showinfo('单机型%s导出完成' % anim_cn, '\n'.join(lines))
             else:
                 stat_lbl.config(text='导出失败')
                 msg = '没有成功导出视频。'
@@ -7603,13 +16292,26 @@ def run_gui_direct():
         if z['kind'] == 'pkg':
             rend = z['rend']
             z_st = z.get('tstate') if z.get('tstate') in ('Locked', 'Unlock', 'Sleep', TRANS_STATE) else cur_state
-            rend._render_fbo(z_st, t)
-            GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
-            GL.glViewport(0, 0, gl_w, gl_h)
-            GL.glUseProgram(gl_ctx['prog'])
-            GL.glBindVertexArray(gl_ctx['vao'])
-            GL.glUniform2f(gl_ctx['u_res'], float(gl_w), float(gl_h))
-            gl_draw_tex(gl_ctx, rend.fbo_tex, dx, dy, dw, dh, flip=1, use_mask=1, mask_tex=rend.mask_tex)
+            if hasattr(rend, '_render_fbo'):
+                rend._render_fbo(z_st, t)
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+                GL.glViewport(0, 0, gl_w, gl_h)
+                GL.glUseProgram(gl_ctx['prog'])
+                GL.glBindVertexArray(gl_ctx['vao'])
+                GL.glUniform2f(gl_ctx['u_res'], float(gl_w), float(gl_h))
+                gl_draw_tex(gl_ctx, rend.fbo_tex, dx, dy, dw, dh, flip=1, use_mask=1, mask_tex=rend.mask_tex)
+            else:
+                # v1.3.29: CPU 富渲染设备的放大预览（此前这里误调 GpuDirectDevice 专属的
+                # _render_fbo，导致花盆男孩等 CPU 包一放大就报错、画面停在网格视图）。
+                # 播放时用 cpu_live 低分辨率快速渲染，暂停/静止时用满分辨率高清帧。
+                _ztex = rend.render_to_texture(z_st, t, live=bool(state.get('playing')))
+                GL.glBindFramebuffer(GL.GL_FRAMEBUFFER, 0)
+                GL.glViewport(0, 0, gl_w, gl_h)
+                GL.glUseProgram(gl_ctx['prog'])
+                GL.glBindVertexArray(gl_ctx['vao'])
+                GL.glUniform2f(gl_ctx['u_res'], float(gl_w), float(gl_h))
+                if _ztex is not None:
+                    gl_draw_tex(gl_ctx, _ztex, dx, dy, dw, dh)
         else:
             gl_draw_tex(gl_ctx, z['tex'], dx, dy, dw, dh)
         # 顶部标题栏（盖在放大图之上）
@@ -7619,7 +16321,7 @@ def run_gui_direct():
         if _zt is None and cur_state == TRANS_STATE:
             _zt = TRANS_STATE
         if _zt == TRANS_STATE:
-            _ztitle = '放大预览  ·  ' + dev[0] + '  ·  ' + TRANS_STATE
+            _ztitle = '放大预览  ·  ' + dev[0] + '  ·  ' + TRANS_STATE + ' · 上滑解锁/全天候'
         else:
             _ztitle = '放大预览  ·  ' + dev[0] + (('  ·  %s · %s' % (_zt, STATE_CN.get(_zt, ''))) if _zt else '')
         ntex, nw, nh = make_label(_ztitle, 14, True, FG_RGBA)
@@ -7652,6 +16354,7 @@ def run_gui_direct():
         GL.glBindVertexArray(gl_ctx['vao'])
 
         cur_state = state_var.get() if state_var.get() in ('Locked', 'Unlock', 'Sleep', TRANS_STATE) else 'Locked'
+        _play_live = bool(state.get('playing')) and state.get('parsed') is not None
         if state.get('zoom') is not None:
             draw_zoom_scene(t, cur_state)
             gl_win.flip()
@@ -7680,7 +16383,7 @@ def run_gui_direct():
                     gl_draw_tex(gl_ctx, ttex, round(cx - tw_l / 2.0), round(ly), tw_l, th_l)
                     px = round(cx - c['tw'] / 2.0)
                     py = round(cy)
-                    c['rend'].draw_window(px, py, c['tstate'], t, gl_w, gl_h)
+                    c['rend'].draw_window(px, py, c['tstate'], t, gl_w, gl_h, live=_play_live)
                     continue
                 ry = c['y'] - state['scroll']
                 if ry + c['TH'] + 90.0 < 0 or ry > gl_h:
@@ -7693,7 +16396,7 @@ def run_gui_direct():
                 px = round(cx - c['tw'] / 2.0)
                 py = round(ry + 54)
                 if c['kind'] == 'pkg':
-                    c['rend'].draw_window(px, py, c.get('tstate') or cur_state, t, gl_w, gl_h)
+                    c['rend'].draw_window(px, py, c.get('tstate') or cur_state, t, gl_w, gl_h, live=_play_live)
                 else:
                     gl_draw_tex(gl_ctx, c['tex'], px, py, c['tw'], c['TH'])
         else:
@@ -7759,6 +16462,21 @@ def run_gui_direct():
         # 鼠标坐标虽然仍落在 GL 的矩形范围内，但实际点中的是弹窗，不能当成预览区点击，
         # 否则轮询会把主窗口反复抬到前台，和弹窗抢触控导致点不到“确定”。
         hit = user32.WindowFromPoint(sp)
+        # v1.3.9 修复：pyglet 的 GL 实际输入/渲染窗口是 gl_hwnd 的子窗口 GenericViewClass，
+        # WindowFromPoint 返回它而不是 gl_hwnd；原 hit==gl_hwnd 恒为 False，导致预览区点击/放大全部失效。
+        # 这里沿父窗口链判断命中窗口是否属于 GL 子树；弹窗/文件框是独立顶层窗口，仍会被排除，不抢触控。
+        hit_in_gl = False
+        try:
+            _hc = hit
+            for _hi in range(16):
+                if not _hc:
+                    break
+                if _hc == gl_hwnd:
+                    hit_in_gl = True
+                    break
+                _hc = user32.GetParent(_hc)
+        except Exception:
+            hit_in_gl = (hit == gl_hwnd)
         fg_hwnd = user32.GetForegroundWindow()
         fg_root = (user32.GetAncestor(fg_hwnd, 2) or fg_hwnd) if fg_hwnd else 0
         own_popup_fg = False
@@ -7769,9 +16487,12 @@ def run_gui_direct():
                 own_popup_fg = (int(_fg_pid.value) == _my_pid)
             except Exception:
                 own_popup_fg = False
-        inside = bool(geom_inside and hit == gl_hwnd and not own_popup_fg)
+        inside = bool(geom_inside and hit_in_gl and not own_popup_fg)
         state['mouse'] = (mx, my, inside)
-        down = bool(user32.GetAsyncKeyState(0x01) & 0x8000)
+        _ks_lb = user32.GetAsyncKeyState(0x01)
+        down = bool(_ks_lb & 0x8000)
+        # 低字节 bit0 = 自上次调用以来是否发生过按下；用于兜底捕获两次 tick 之间完成的快速点击
+        quick_click = bool((_ks_lb & 0x0001) and not down and not state['prev_down'])
         # 用户按住鼠标在 GL 预览区之外（拖标题栏移动窗口 / 拖边框缩放窗口）时，
         # 暂停 GL 消息泵与绘制：既避免在 Windows 的模态拖动循环里重入窗口过程，
         # 也避免 OpenGL 交换缓冲和窗口移动同时发生。松手后下一帧立即补画。
@@ -7794,7 +16515,7 @@ def run_gui_direct():
             close_zoom()
             zoom_on = False
         state['prev_esc'] = esc
-        if down and not state['prev_down']:
+        if (down and not state['prev_down']) or quick_click:
             # 点击预览页面：前台窗口只要不是 Tk 顶层主窗口（可能是同进程 GL 子窗口或其他程序），
             # 就把主窗口抬回最前并激活；弹窗在前台时上面已把 inside 判为 False，不会走到这里。
             if inside and fg_hwnd != _main_root_hwnd():
@@ -7825,6 +16546,12 @@ def run_gui_direct():
                 else:
                     state['drag'] = ('content', my, state['scroll_target'])
                     state['press'] = (mx, my, time.monotonic(), 'content')
+            if quick_click:
+                # 轮询期间完成的极快点击：按下+抬起同一帧结算，直接走点击判定（不进入拖动）
+                if inside:
+                    handle_click_release(mx, my, inside)
+                state['drag'] = None
+                state['press'] = None
         elif down and state.get('drag'):
             d = state['drag']
             maxs = max(0.0, state['content_h'] - gl_h)
@@ -7861,7 +16588,7 @@ def run_gui_direct():
                 handle_click_release(mx, my, inside)
             state['drag'] = None
             state['press'] = None
-        state['prev_down'] = down
+        state['prev_down'] = False if quick_click else down
 
         smoothing = False
         if abs(state['scroll_target'] - state['scroll']) > 0.25:
@@ -7875,7 +16602,7 @@ def run_gui_direct():
         pkg = state.get('parsed')
         playing = bool(state.get('playing')) and pkg is not None
         if playing:
-            if state_var.get() == TRANS_STATE and pkg.get('has_transitions'):
+            if state_var.get() == TRANS_STATE:
                 t = now - state['t0']
             else:
                 per = pkg['period'] or 1.0
@@ -8040,8 +16767,26 @@ def run_gui_direct():
 
     # 可选自动化测试钩子（不影响正常使用）
     _test_pkg = os.environ.get('WALLSIM_TEST_PKG')
+    if _test_pkg and os.environ.get('WALLSIM_TEST_AUTODIALOG', '1') != '0':
+        # v1.3.31: 自动化测试时模态弹窗会阻塞 load_tendies_file（后续 refresh/尺寸设置不执行），
+        # 这里自动确认并把提示内容记到日志，真实用户环境不会走这里。
+        def _test_autodialog(kind):
+            def _auto(*a, **k):
+                try:
+                    _msg = ('%s | %s' % (kind, a[1] if len(a) > 1 else a[0] if a else ''))[:2000]
+                    with open(os.environ.get('WALLSIM_TEST_DIALOG_LOG') or os.path.join(os.environ.get('TEMP', '.'), 'wallsim_test_dialog.log'), 'a', encoding='utf-8') as _df:
+                        _df.write(_msg.replace('\n', '\\n') + '\n')
+                except Exception:
+                    pass
+                return 'ok'
+            return _auto
+        for _dk in ('showwarning', 'showinfo', 'showerror', 'askyesno'):
+            try:
+                setattr(messagebox, _dk, _test_autodialog(_dk))
+            except Exception:
+                pass
     if _test_pkg:
-        root.after(300, lambda: _handle_dropped(_test_pkg))
+        root.after(int(os.environ.get('WALLSIM_TEST_PKG_AT', '300')), lambda: _handle_dropped(_test_pkg))
     if os.environ.get('WALLSIM_TEST_ALL') == '1':
         def _test_all_devs():
             for v in dev_vars:
@@ -8178,7 +16923,21 @@ def run_gui_direct():
                     if _zretry[0] <= 60:
                         root.after(150, _test_zoom_play)
                     return
+                try:
+                    _pl = os.environ.get('WALLSIM_TEST_PLAY_LOG')
+                    if _pl:
+                        with open(_pl, 'a', encoding='utf-8') as _pf:
+                            _pf.write('before toggle zoom=%r playing=%r sv=%r anim=%r pkg=%r\n' % (state.get('zoom') is not None, state.get('playing'), state_var.get(), (state.get('parsed') or {}).get('anim_count'), state.get('parsed') is not None))
+                except Exception:
+                    pass
                 toggle_play()
+                try:
+                    _pl = os.environ.get('WALLSIM_TEST_PLAY_LOG')
+                    if _pl:
+                        with open(_pl, 'a', encoding='utf-8') as _pf:
+                            _pf.write('after toggle playing=%r\n' % (state.get('playing'),))
+                except Exception:
+                    pass
             root.after(int(os.environ.get('WALLSIM_TEST_ZOOM_PLAY_AT', '2200')), _test_zoom_play)
         if os.environ.get('WALLSIM_TEST_ZOOM_ESC') == '1':
             def _test_zoom_esc_down():
