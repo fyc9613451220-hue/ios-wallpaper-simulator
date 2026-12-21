@@ -1,0 +1,38 @@
+name: Publish macOS v2.0.0 Release
+
+# 一次性发布流程：GitHub 托管 macOS 运行器排队拥堵时，用 Ubuntu 运行器把本机已完整自测的
+# v2.0.0 发行包（WallpaperSimulator-v2.0.0-macOS-arm64.zip，sha256 见下）发布到 GitHub Releases。
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-macos-v2.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (release notes)
+        uses: actions/checkout@v4
+      - name: Download locally built v2.0.0 zip and verify sha256
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 --retry-delay 3 --max-time 600 "https://files.catbox.moe/pi4yng.zip" -o WallpaperSimulator-v2.0.0-macOS-arm64.zip
+          echo "93fe261afe94f0cb73d2ed760a2fa5ed87d2d2f679b89dd7583b1d6efc1f6d59  WallpaperSimulator-v2.0.0-macOS-arm64.zip" > SHA256SUMS-macOS.txt
+          sha256sum -c SHA256SUMS-macOS.txt
+          cp WallpaperSimulator-v2.0.0-macOS-arm64.zip WallpaperSimulator-macOS-arm64.zip
+          ls -lh *.zip SHA256SUMS-macOS.txt
+      - name: Publish GitHub releases (v2.0.0 + mac-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TARGET="$(git rev-parse HEAD)"
+          gh release upload v2.0.0 WallpaperSimulator-v2.0.0-macOS-arm64.zip SHA256SUMS-macOS.txt --clobber
+          gh release upload mac-latest WallpaperSimulator-macOS-arm64.zip SHA256SUMS-macOS.txt --clobber
+          gh release view v2.0.0 --json tagName,url,assets --jq '{tag: .tagName, url: .url, assets: [.assets[].name]}'
