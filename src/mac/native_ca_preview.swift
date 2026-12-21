@@ -910,7 +910,10 @@ final class PreviewController: NSObject {
         g.style = .clear
         g.tintColor = nil
         g.cornerRadius = CGFloat(it.r ?? 0.0)
-        g.effectIsInteractive = false
+        // macOS 27 SDK 新增 effectIsInteractive；用运行时检测设置，兼容用 macOS 26 SDK 的云端构建（旧 SDK 也能编译）
+        if g.responds(to: Selector(("setEffectIsInteractive:"))) {
+            g.setValue(false, forKey: "effectIsInteractive")
+        }
         g.isHidden = false
         if it.kind == "card" {
             // v1.3.54: 下拉/回锁的整页锁屏卡片改用系统原生 NSGlassEffectView(.clear) 液态玻璃；
