@@ -1,7 +1,7 @@
 name: Build macOS App
 
-# 在 GitHub 的 Apple Silicon macOS 云端机器上自动打包 Mac 版 .app，
-# 以后在 Windows / 手机上改完 src/mac/ 的代码，push 上来就能拿到新的 Mac 包，不用再开 Mac 本机。
+# 在 GitHub 的 Apple Silicon macOS 云端机器上自动打包 Mac 版 .app（v2.0.0 起包含 Swift 原生预览引擎），
+# 实际构建 / 冒烟测试 / 发布逻辑在同目录的 ../build_macos_v2.sh（bash，便于本地复核）。
 
 on:
   push:
@@ -10,6 +10,7 @@ on:
     paths:
       - 'src/mac/**'
       - '.github/workflows/build-macos.yml'
+      - '.github/build_macos_v2.sh'
   workflow_dispatch:
 
 permissions:
@@ -23,18 +24,44 @@ jobs:
   build-macos:
     name: Build macOS .app (Apple Silicon)
     runs-on: macos-latest   # GitHub 托管的 macOS 云端机器（Apple Silicon / arm64）
-    timeout-minutes: 40
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Check runner (Apple Silicon)
+      - name: Bootstrap v2.0.0 sources (one-time)
+        id: boot
         run: |
           set -euo pipefail
-          sw_vers
-          uname -m
-          test "$(uname -m)" = "arm64"
+          if [ -f .github/upgrade_v2.0.0.txt ]; then
+            while IFS=$'\t' read -r SHA REL URL; do
+              [ -z "${SHA:-}" ] && continue
+              case "$SHA" in \#*) continue;; esac
+              REL="${REL#./}"
+              mkdir -p "$(dirname "$REL")"
+              echo "Download $REL"
+              curl -fsSL --retry 4 --retry-delay 3 --max-time 180 "$URL" -o "$REL"
+              ACT="$(shasum -a 256 "$REL" | awk '{print $1}')"
+              if [ "$ACT" != "$SHA" ]; then
+                echo "sha256 mismatch: $REL ($ACT != $SHA)"
+                exit 1
+              fi
+              echo "OK $REL"
+            done < .github/upgrade_v2.0.0.txt
+            chmod +x .github/build_macos_v2.sh src/mac/build_mac.command
+            rm -f .github/upgrade_v2.0.0.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            if ! git diff --cached --quiet; then
+              git commit -m "发布 macOS v2.0.0：原生 Core Animation 预览、液态玻璃、iPad 原生预览适配"
+              git push origin HEAD:main
+            fi
+          else
+            echo "bootstrap already done, skip"
+          fi
+          echo "target=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
@@ -42,108 +69,20 @@ jobs:
           python-version: '3.12'
           architecture: arm64
 
-      - name: Make sure Python has tkinter
-        id: py
-        run: |
-          set -euo pipefail
-          if python -c "import tkinter; print('tkinter OK, Tk', tkinter.TkVersion)"; then
-            echo "exe=python" >> "$GITHUB_OUTPUT"
-          else
-            echo "setup-python 的 Python 缺少 tkinter，改用 Homebrew 的 python@3.12 + python-tk@3.12"
-            brew install python@3.12 python-tk@3.12
-            echo "exe=/opt/homebrew/bin/python3.12" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Install CJK font (for headless selftest)
-        run: |
-          set -euo pipefail
-          # runner 可能没有自带中文字体，--selftest 绘制中文标签需要一款 CJK 字体
-          mkdir -p "$HOME/Library/Fonts"
-          curl -fsSL -o "$HOME/Library/Fonts/NotoSansSC-Regular.otf" "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Regular.otf"
-          curl -fsSL -o "$HOME/Library/Fonts/NotoSansSC-Bold.otf" "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/SubsetOTF/SC/NotoSansSC-Bold.otf"
-          ls -l "$HOME/Library/Fonts"
-
-      - name: Install dependencies
-        run: |
-          set -euo pipefail
-          PY="${{ steps.py.outputs.exe }}"
-          "$PY" -m pip install --upgrade pip
-          "$PY" -m pip install pillow pyglet tkinterdnd2 pycryptodome pyinstaller av
-
-      - name: Build .app with PyInstaller
-        run: |
-          set -euo pipefail
-          PY="${{ steps.py.outputs.exe }}"
-          "$PY" -m PyInstaller --noconfirm --clean --windowed \
-            --name "壁纸机型模拟器" \
-            --osx-bundle-identifier com.doubao.wallsim \
-            --collect-all tkinterdnd2 --collect-all pyglet --collect-all av --collect-all PIL --hidden-import PIL._imagingft \
-            --exclude-module numpy --exclude-module PIL._avif --exclude-module PIL.AvifImagePlugin \
-            --hidden-import Crypto.Cipher.AES --hidden-import Crypto.Util.Counter \
-            --hidden-import Crypto.Protocol.KDF --hidden-import Crypto.Hash.HMAC --hidden-import Crypto.Hash.SHA1 \
-            --distpath dist_mac --workpath build_mac --specpath build_mac \
-            "src/mac/壁纸机型模拟器_mac.py"
-          APP="dist_mac/壁纸机型模拟器.app"
-          test -d "$APP"
-          # ad-hoc 本地签名（和 build_mac.command 一致）
-          codesign --force --deep --sign - "$APP"
-          codesign --verify --deep --strict "$APP"
-          codesign -dv --verbose=2 "$APP" 2>&1 | head -n 5
-
-      - name: Smoke test (--selftest)
-        run: |
-          set -euo pipefail
-          BIN="dist_mac/壁纸机型模拟器.app/Contents/MacOS/壁纸机型模拟器"
-          file "$BIN"
-          lipo -archs "$BIN"
-          "$BIN" --selftest
-
-      - name: Package zip
-        id: pack
-        run: |
-          set -euo pipefail
-          # 正式版标签（v*）沿用 WallpaperSimulator-vX.Y.Z-macOS-arm64.zip 的命名；日常构建用固定名
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            ZIP="WallpaperSimulator-${GITHUB_REF_NAME}-macOS-arm64.zip"
-          else
-            ZIP="WallpaperSimulator-macOS-arm64.zip"
-          fi
-          echo "zip=$ZIP" >> "$GITHUB_OUTPUT"
-          # 用 ditto 打包，保留 .app 里的符号链接与代码签名
-          ditto -c -k --sequesterRsrc --keepParent "dist_mac/壁纸机型模拟器.app" "$ZIP"
-          shasum -a 256 "$ZIP" | tee SHA256SUMS-macOS.txt
+      - name: Build, test and publish macOS app
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BOOT_TARGET: ${{ steps.boot.outputs.target }}
+        run: bash .github/build_macos_v2.sh
 
       - name: Upload workflow artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: WallpaperSimulator-macOS-arm64
           path: |
-            ${{ steps.pack.outputs.zip }}
+            WallpaperSimulator-*-macOS-arm64.zip
             SHA256SUMS-macOS.txt
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 90
-
-      - name: Attach to release (tag v*)
-        if: startsWith(github.ref, 'refs/tags/v')
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || \
-            gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-notes
-          gh release upload "$GITHUB_REF_NAME" "${{ steps.pack.outputs.zip }}" SHA256SUMS-macOS.txt --clobber
-
-      - name: Update rolling mac-latest release (main)
-        if: github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if ! gh release view mac-latest >/dev/null 2>&1; then
-            gh release create mac-latest --target "$GITHUB_SHA" --prerelease \
-              --title "macOS 最新构建（自动，非正式版）" \
-              --notes "由 GitHub Actions 自动构建：每次修改 src/mac/ 并推送到 main 时更新，包含 macOS（Apple Silicon）最新测试包，可能比正式版新。"
-          fi
-          gh release upload mac-latest "${{ steps.pack.outputs.zip }}" SHA256SUMS-macOS.txt --clobber

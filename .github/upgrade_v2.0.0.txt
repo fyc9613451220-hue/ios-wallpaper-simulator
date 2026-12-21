@@ -1,0 +1,8 @@
+ded7211f2d4320e75d6a0e22bf5620bf19c5bdb2c7bc5a450f922a1d4c81b9ba	src/mac/壁纸机型模拟器_mac.py	https://aka.doubaocdn.com/s/6uu9hVqzK0
+1361ae97f0fe00ffa7bc79fae9dfdc149950495da7aa4de294eaa7c81d50fe9b	src/mac/native_ca_export.py	https://aka.doubaocdn.com/s/2u3tkBeWy3
+80ea2ddd339d4773d379ac1de4b4e3278d331c68461583e1b7e2a11c6335671f	src/mac/native_ca_preview.swift	https://aka.doubaocdn.com/s/VIRTWGUc9v
+73ab4951f6bff3e54a3182829ae6a429f74cc17c829b0e053d07f6f588943544	src/mac/build_mac.command	https://aka.doubaocdn.com/s/pbppYJKLzh
+7d012123e5bdc1502d127b022de02ce4ea4d11721ca9efb9bf35e2fb66095cee	src/mac/使用说明_mac.txt	https://aka.doubaocdn.com/s/NUplsM0CmZ
+6221465cc0a827454b4554146965359ca37055e9384188842ea9ddc57bdcfbb5	README.md	https://aka.doubaocdn.com/s/FA3G4UlSf5
+8309dcfd5d3a30237578ada0c2d83f30c8b46a600da1334a1df0d662ec6c881c	docs/release_notes_v2.0.0.md	https://aka.doubaocdn.com/s/UviRLewKkH
+edfad1c531dffdbb6e3f0c1888919389626cebde6692d96f16c14281c34dc109	.github/build_macos_v2.sh	https://aka.doubaocdn.com/s/olQbWRIzAk
