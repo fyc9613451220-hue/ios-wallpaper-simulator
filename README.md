@@ -38,11 +38,12 @@
 - **对比与导出**：可设置原画尺寸、裁切重心（居中 / 靠上 / 靠下）、是否叠加模拟锁屏界面，并一键导出多机型对比图；只勾选 1 个机型时还可导出该机型的 Locked / Unlock / Sleep 三态并排对比图，以及**三态并排同步动画视频**（Locked / Unlock / Sleep 三列同时间轴播放，原画高清渲染，H.264 MP4，最长 15 秒；缺少视频编码库时回退 GIF）。三态动画在后台线程渲染，导出期间界面不卡顿并显示进度。
 - **软件内三态帧同看**：点状态帧一栏的 **「三态」** 选项，主预览会为每个已勾选机型显示一组 Locked / Unlock / Sleep 三张状态卡，机型名与规格只显示一次、三列并排，多机型按宽度流式排布（只勾选 1 个机型时自动放大显示）；初始/暂停直接使用载入时生成的高清缓存帧，播放时三列按同一时间轴同步渲染动画；点击任意一张状态卡可放大查看该状态帧并同步播放。
 - **GPU 渲染**：Windows 版使用 OpenGL 直绘渲染，核显与独显均可使用（需要显卡驱动支持 OpenGL）；OpenGL 不可用时自动回退到 Tk 图片模式。macOS 版使用 Tk 控制面板 + pyglet 离屏 OpenGL 合成。
+- **macOS 原生 Core Animation 预览与液态玻璃（v2.0.0）**：macOS 版在「单机型 + 竖屏 + v2 结构壁纸包」时自动启用 AppKit / QuartzCore 原生渲染（图层、遮罩、CoreImage 滤镜、3D 变换、CAEmitterLayer 粒子、AVPlayerLayer 视频、渐变 / 形状 / 文字图层）；macOS 26 及以上系统的锁屏时钟、手电筒 / 相机按钮、Dock、搜索胶囊与下拉锁屏玻璃卡片使用系统原生 `NSGlassEffectView` 液态玻璃，较低系统自动回退到烘焙 UI；iPhone 与 iPad 均支持原生预览。
 - **只保留可升级到 iOS / iPadOS 18+ 的机型**，启动时按需加载 `.tendiex` 解密库，降低启动开销。
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 版暂未同步这次更新，现有 macOS 发行包仍为 `v1.3.4`。**
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 最新版本为 `v2.0.0`（Mac 专属版本号：新增原生 Core Animation 预览、系统原生液态玻璃与 iPad 原生预览，详见下方更新日志）。**
 
 > 再次提醒：**未知文件结构可能会出现显示问题**（错位、比例异常、缺图层、动画异常或黑屏等）；请先确认壁纸包结构是否在已验证范围内，再判断是否为渲染故障。
 
@@ -59,7 +60,9 @@
 
 ### macOS（Apple Silicon）
 
-- 当前 macOS 发行包：[`WallpaperSimulator-v1.3.4-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v1.3.4/WallpaperSimulator-v1.3.4-macOS-arm64.zip)（**macOS 版暂未同步 Windows v1.3.31 的更新，后续会单独适配发布**）
+- 当前 macOS 发行包：[`WallpaperSimulator-v2.0.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v2.0.0/WallpaperSimulator-v2.0.0-macOS-arm64.zip)（**v2.0.0 为 macOS 专属版本号**：原生 Core Animation 预览、系统原生液态玻璃、iPad 原生预览，详见下方更新日志）
+- 版本号说明：macOS 的 `v2.x` 与 Windows 的 `v1.3.x` 各自独立演进；Windows 版当前为 `v1.3.31`，不随 macOS v2.0.0 变更。
+- 液态玻璃使用 macOS 26 起提供的系统原生 `NSGlassEffectView`；系统不支持原生液态玻璃时会自动回退到烘焙 UI 素材（其余原生预览功能不受影响）。
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
 
@@ -72,8 +75,19 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 ### 文件校验
 
 `windows-v1.3.31` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+macOS `v2.0.0` 发行页附带 `SHA256SUMS-macOS.txt`（与 `WallpaperSimulator-v2.0.0-macOS-arm64.zip` 同目录），下载后可用 `shasum -a 256 -c SHA256SUMS-macOS.txt` 核对。
 
 ## 更新日志
+
+### v2.0.0（2026-12-21，macOS 专属版：原生 Core Animation 预览 / 液态玻璃 / iPad 原生预览）
+
+**版本号说明**：`2.0.0` 是 macOS 专属版本号（本次更新了液态玻璃与原生显示）；Windows 版独立维护，当前仍为 `v1.3.31`。
+
+- **原生 Core Animation 预览**：macOS 版新增基于 AppKit / QuartzCore / CoreImage / CoreText 的原生渲染引擎（`libnative_ca_embed.dylib` 进程内嵌入主窗口，`native_ca_preview` 独立助手作为备用），支持图层、遮罩、CoreImage 滤镜、3D 变换、`CAEmitterLayer` 粒子、`AVPlayerLayer` 视频、`CAGradientLayer` / `CAShapeLayer` / 文字图层，以及 Locked / Unlock / Sleep / 状态动画 四种状态的原生场景导出与预览；仅在「单机型 + 竖屏 + v2 结构壁纸包」时自动启用，其余情况回退 Python 预览。
+- **系统原生液态玻璃（macOS 26+）**：锁屏时钟、手电筒 / 相机按钮、桌面 Dock、搜索胶囊与下拉锁屏整页玻璃卡片改用 `NSGlassEffectView(.clear)`，支持高光与棱镜光边缘、玻璃卡片 / 时钟随动、Dock 与搜索胶囊按真机录屏实测节奏（底边 ≥46% 屏高起滑、t^1.85 加速滑出 0.20H、(1-t)^1.6 淡出、约 0.14s）下滑退出；macOS 26 以下自动回退到烘焙 UI。
+- **iPad 原生预览适配**：修复 iPad（无锁屏手电筒 / 相机按钮）在原生导出时被强制要求锁屏按钮素材而报「缺少分层锁屏 UI 素材」、无法进入原生预览的问题；iPad 的 Locked / Unlock / Sleep / 状态动画 四种状态均可导出并进入原生预览，玻璃时钟 / Dock / 搜索胶囊 / 下拉玻璃卡片与 Python 预览同源，不显示灵动岛与锁屏按钮；iPhone SE 等无底部横条机型的判断一并修正。
+- **其他修复**：锁屏下滑 / 回锁时的玻璃卡片与小白条过渡、Dock 下滑退出节奏、时间图层与灵动岛层级、玻璃时钟亮度与高光、iPhone 锁屏日期无阴影、Dock 圆角等多项视觉与动效调校；原生导出缓存键升级到 v34，避免复用旧版缓存场景。
+- **发行包**：macOS 专属 `WallpaperSimulator-v2.0.0-macOS-arm64.zip`，由 GitHub Actions 在 Apple Silicon 云端构建并运行 `--selftest` 冒烟测试；Windows 版 `v1.3.31` 发行包不变。
 
 ### v1.3.31（2026-12-20：Windows 版——修复复杂包播放卡顿与像素画放大发糊）
 
@@ -299,6 +313,8 @@ python3 src/mac/壁纸机型模拟器_mac.py
 ```
 
 > macOS 上建议使用 python.org 安装的 Python 3.12 / 3.13（自带 tkinter）；Xcode 命令行工具自带的 python3 可能缺少 tkinter。
+>
+> 若要启用 v2.0.0 的原生 Core Animation 预览，请先按下一节运行 `bash src/mac/build_mac.command`（需要 Xcode Command Line Tools 的 `swiftc`，脚本会编译 `native_ca_preview` 与 `libnative_ca_embed.dylib` 并安装 numpy / opencv-python-headless / pillow-heif 等依赖）；直接运行源码且缺少原生库时会自动回退到 Python 预览，不影响其他功能。
 
 ## 构建可执行文件
 
@@ -316,15 +332,15 @@ chmod +x build_mac.command
 bash build_mac.command
 ```
 
-脚本会检查带 tkinter 的 Python、安装依赖并生成 `dist_mac/壁纸机型模拟器.app`，最后执行 ad-hoc 签名。详细说明见 [`src/mac/使用说明_mac.txt`](src/mac/使用说明_mac.txt)。
+脚本会检查带 tkinter 的 Python、安装依赖（`pillow pillow-heif numpy pyglet tkinterdnd2 pycryptodome pyinstaller av opencv-python-headless`），再用 `swiftc` 编译原生 Core Animation 助手 `native_ca_preview` 与嵌入库 `libnative_ca_embed.dylib`，随后用 PyInstaller 生成 `dist_mac/壁纸机型模拟器.app` 并执行 ad-hoc 签名。详细说明见 [`src/mac/使用说明_mac.txt`](src/mac/使用说明_mac.txt)。
 
-**云端自动构建（不需要本地 Mac）**：仓库里的 [`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml) 在 GitHub 托管的 Apple Silicon macOS 机器上执行与 `build_mac.command` 相同的 PyInstaller 参数，随后 ad-hoc 签名、跑一遍 `--selftest` 冒烟测试，再用 `ditto` 打成 ZIP 并附上 SHA256。触发方式：
+**云端自动构建（不需要本地 Mac）**：仓库里的 [`.github/workflows/build-macos.yml`](.github/workflows/build-macos.yml) 在 GitHub 托管的 Apple Silicon macOS 机器上执行与 `build_mac.command` 相同的依赖安装、Swift 编译（`native_ca_preview` / `libnative_ca_embed.dylib`）与 PyInstaller 参数，随后 ad-hoc 签名、跑一遍 `--selftest` 冒烟测试，再用 `ditto` 打成 ZIP 并附上 SHA256。触发方式：
 
 - 推送到 `main` 且改动包含 `src/mac/**` 或该 workflow 文件（自动运行）；
 - 在仓库 **Actions → Build macOS App → Run workflow** 手动触发；
 - 推送 `v*` 标签：自动上传 `WallpaperSimulator-vX.Y.Z-macOS-arm64.zip` 到对应的 GitHub Release。
 
-日常（非标签）构建的产物会上传到 Actions 的 Artifacts，并同步更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)（文件名固定为 `WallpaperSimulator-macOS-arm64.zip`，每次覆盖更新）。
+日常（非标签）构建的产物会上传到 Actions 的 Artifacts，并同步更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)（文件名固定为 `WallpaperSimulator-macOS-arm64.zip`，每次覆盖更新）；当 `src/mac/壁纸机型模拟器_mac.py` 的 `APP_VERSION` 为 `2.0.0` 时，工作流还会在 `main` 推送后自动创建/更新正式 Release `v2.0.0` 并上传 `WallpaperSimulator-v2.0.0-macOS-arm64.zip` 与 `SHA256SUMS.txt`。
 
 ## 目录结构
 
@@ -346,6 +362,8 @@ bash build_mac.command
     │   └── 壁纸机型模拟器.py
     └── mac/
         ├── 壁纸机型模拟器_mac.py
+        ├── native_ca_export.py      # 原生 Core Animation 场景导出（v2.0.0）
+        ├── native_ca_preview.swift  # 原生预览 AppKit / QuartzCore 渲染引擎（嵌入库 + 独立助手）
         ├── build_mac.command
         └── 使用说明_mac.txt
 ```
@@ -355,6 +373,7 @@ bash build_mac.command
 ## 说明与已知限制
 
 - 模拟器仅用于预览壁纸裁切、锁屏叠加和动画效果，**不是真机截图**；锁屏 UI（时钟、状态栏、电池图标、灵动岛等）为近似绘制，机型和尺寸按公开资料整理，可能与实际设备存在细微差异。
+- macOS 原生 Core Animation 预览与系统液态玻璃需要 Apple Silicon；Swift 原生预览引擎按构建机的 macOS SDK 编译，系统原生液态玻璃（`NSGlassEffectView`）仅在 macOS 26 及以上系统生效，较低系统自动回退到烘焙 UI。macOS 原生预览目前仅支持单机型、竖屏、v2 结构壁纸包，其他情况自动回退 Python 预览（功能不受影响）。
 - `.tendiex` 为加密壁纸包，需要提供正确密码才能解析；本工具不提供破解或绕过密码的功能。如需自己打包测试用 `.tendiex`，可使用独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 中的转换器把 `.tendies` 加密转换。
 - macOS 预编译包仅支持 Apple Silicon，且未公证；Intel Mac 请用源码构建。Windows 预编译包未签名，可能出现系统或杀软误报。
 - 仓库不提供任何壁纸资源；请自行准备拥有合法使用权的 `.tendies` / `.tendiex` 或图片进行测试。
@@ -369,6 +388,10 @@ bash build_mac.command
 - [tkinterdnd2](https://github.com/Eliav2/tkinterdnd2) — MIT License
 - [PyCryptodome](https://github.com/Legrandin/pycryptodome) — BSD-2-Clause / Public Domain
 - [PyAV](https://github.com/PyAV-Org/PyAV) / 内置 FFmpeg 动态库 — BSD-3-Clause / LGPL-2.1+
+- [NumPy](https://numpy.org/) — BSD-3-Clause
+- [OpenCV](https://opencv.org/)（opencv-python-headless）— Apache-2.0
+- [pillow-heif](https://github.com/bigcat88/pillow_heif) — BSD-3-Clause
+- macOS 原生预览使用系统自带 AppKit / QuartzCore / CoreImage / CoreText 框架（无额外第三方依赖）
 - [PyInstaller](https://github.com/pyinstaller/pyinstaller) — GPL-2.0-or-later with bootloader exception
 
 ## 许可
