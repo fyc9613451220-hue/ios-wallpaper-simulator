@@ -11,6 +11,7 @@ on:
       - 'src/mac/**'
       - '.github/workflows/build-macos.yml'
       - '.github/build_macos_v2.sh'
+      - '.github/upgrade_*.txt'
   workflow_dispatch:
 
 permissions:
@@ -41,7 +42,7 @@ jobs:
               REL="${REL#./}"
               mkdir -p "$(dirname "$REL")"
               echo "Download $REL"
-              curl -fsSL --retry 4 --retry-delay 3 --max-time 180 "$URL" -o "$REL"
+              curl -fsSL --retry 4 --retry-delay 3 --max-time 300 "$URL" -o "$REL"
               ACT="$(shasum -a 256 "$REL" | awk '{print $1}')"
               if [ "$ACT" != "$SHA" ]; then
                 echo "sha256 mismatch: $REL ($ACT != $SHA)"
@@ -55,7 +56,7 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
             if ! git diff --cached --quiet; then
-              git commit -m "发布 macOS v2.0.0：原生 Core Animation 预览、液态玻璃、iPad 原生预览适配"
+              git commit -m "修复 macOS 26 SDK 编译兼容：effectIsInteractive 改运行时检测"
               git push origin HEAD:main
             fi
           else
