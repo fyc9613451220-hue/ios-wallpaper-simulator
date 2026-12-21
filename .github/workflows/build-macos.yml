@@ -74,7 +74,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           BOOT_TARGET: ${{ steps.boot.outputs.target }}
-        run: bash .github/build_macos_v2.sh
+        run: |
+          set +e
+          bash .github/build_macos_v2.sh 2>&1 | tee ci_build.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" != "0" ]; then
+            { echo "== exit code: $rc =="; tail -c 150000 ci_build.log; } > ci_build_tail.log
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -f ci_build_tail.log
+            git commit -m "CI 诊断：macOS v2.0.0 构建失败日志" || true
+            git push origin HEAD:main || true
+            exit "$rc"
+          fi
 
       - name: Upload workflow artifact
         if: always()
