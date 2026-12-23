@@ -1,0 +1,142 @@
+name: Publish Windows v1.3.38 Release
+
+# 一次性发布流程：同步 Windows v1.3.38 源码与文档（源码、发行包均做 SHA256 校验），
+# 创建正式 Release windows-v1.3.38 并上传
+# WallpaperSimulator-v1.3.38-Windows-x64-fast.zip 与 SHA256SUMS.txt。
+
+on:
+  push:
+    paths:
+      - '.github/workflows/publish-windows-v138.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-windows-v1.3.38
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Sync Windows v1.3.38 source, README and release notes
+        run: |
+          set -euo pipefail
+          echo "== 下载并校验 Windows v1.3.38 源码 =="
+          curl -4 -fsSL --retry 5 --retry-delay 3 --max-time 300 \
+            "https://tmpfiles.org/dl/1798029046.06fd14f79a60ddb2/wKAL4iINQNko/.py" -o src/windows/壁纸机型模拟器.py
+          echo "9b7fc08c0eaa78efd0cc2e9dd03bd508a1ddf33b2de2d0ee2090b72a70a8b2de  src/windows/壁纸机型模拟器.py" | sha256sum -c -
+          grep -m1 '^APP_VERSION' src/windows/壁纸机型模拟器.py
+
+          echo "== 下载并校验 Windows v1.3.38 快速版发行包 =="
+          curl -4 -fsSL --retry 5 --retry-delay 3 --max-time 600 \
+            "https://tmpfiles.org/dl/1798029119.21b2171c01720f42/wQA447IkRI9N/wallpapersimulator-v1.3.38-windows-x64-fast.zip" \
+            -o WallpaperSimulator-v1.3.38-Windows-x64-fast.zip
+          echo "0c8abafa7be65ccbd2a835ca3fdd2fcb9f35bff41f9fedda606a7eba9b334ff0  WallpaperSimulator-v1.3.38-Windows-x64-fast.zip" | sha256sum -c -
+          ls -l WallpaperSimulator-v1.3.38-Windows-x64-fast.zip
+
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('README.md')
+          s = p.read_text(encoding='utf-8')
+
+          def rep(a, b):
+              global s
+              assert a in s, 'README anchor missing: ' + a[:70]
+              s = s.replace(a, b, 1)
+
+          rep('**当前 Windows 最新版本为 `v1.3.31`；',
+              '**当前 Windows 最新版本为 `v1.3.38`；')
+
+          rep('### Windows（v1.3.31）', '### Windows（v1.3.38）')
+          rep('| 快速版（推荐） | [`WallpaperSimulator-v1.3.31-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |',
+              '| 快速版（推荐） | [`WallpaperSimulator-v1.3.38-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.38/WallpaperSimulator-v1.3.38-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快；含 GIF 导出（动态照片）Gifski 风格编码器 + 2 MB 上限 + 残影修复 |')
+          rep('| 完整版（单文件） | [`WallpaperSimulator-v1.3.31-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |',
+              '| 完整版（单文件，上一版） | [`WallpaperSimulator-v1.3.31-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢（v1.3.38 本次仅发布快速版） |')
+
+          rep('Windows 版当前为 `v1.3.31`，不随 macOS v2.1.0 变更。',
+              'Windows 版当前为 `v1.3.38`，不随 macOS v2.1.0 变更。')
+          rep('`windows-v1.3.31` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/SHA256SUMS.txt)',
+              '`windows-v1.3.38` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.38/SHA256SUMS.txt)')
+
+          cl_anchor = '### v1.3.31（2026-12-20'
+          entry = ('### v1.3.38（2026-12-23，Windows 版：GIF 导出 / 动态照片）\n\n'
+                   '- **新增「GIF 导出（动态照片）…」**：位于「状态动画(批量)…」下方；只导出手机屏幕内容（像真机录屏，没有标题 / 状态标签 / 页脚文字），循环顺序：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁；2 MB 严格体积上限，超出时「分辨率优先」自适应（长边下限 240，仍超再降帧）。\n'
+                   '- **Gifski 风格 GIF 编码器**：首帧 256 色（灰阶 / 彩色分开量化，Dock 图标不掉色），后续帧透明增量帧 + bbox 裁剪 + 逐帧小调色板（4–256 色自适应）+ 小码长 LZW + 精确帧时延；含透明索引残影修复（避免暗部被当透明而露出上一帧白色横条残影）。\n'
+                   '- **实测**（iPhone 18 Pro / 17 Pro）：touka 245×532 / 61 帧 / 12.09 fps / 1.94 MB；juzo（18 Pro）272×591 / 1.95 MB；juzo（17 Pro）271×590 / 1.93 MB。\n'
+                   '- **发行包**：本次发布 `WallpaperSimulator-v1.3.38-Windows-x64-fast.zip`（快速版）；单文件 exe 仍为 v1.3.31。\n\n')
+          rep(cl_anchor, entry + cl_anchor)
+
+          p.write_text(s, encoding='utf-8')
+          print('README patched OK')
+          PY
+
+          cat > docs/release_notes_windows_v1.3.38.md <<'MD'
+          # v1.3.38 · Windows 更新说明
+
+          > **兼容性说明（请先阅读）：** 本工具目前只对已知、已验证的 `.tendies` / `.tendiex` 文件结构做适配；遇到尚未见过的**未知文件结构**（新的 CAML 字段、特殊图层或动画、私有扩展、非标准打包等）时，**可能会出现显示问题**，例如图层错位、比例不对、画面元素缺失、动画异常或黑屏等。这不代表所有壁纸包都能 100% 还原。
+
+          ## 本次更新（汇总 v1.3.34–v1.3.38）
+
+          ### 新增「GIF 导出（动态照片）…」
+          - 左侧「状态动画(批量)…」下方新增 **「📷 GIF 导出(动态照片)…」**。
+          - 导出效果：只有手机屏幕内容，像真机录屏一样，没有标题、状态标签、页脚等文字。
+          - 循环顺序：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁。
+          - 使用方法：只勾选 1 个机型 → 选择一个或多个 `.tendies` / `.tendiex` 壁纸包 → 选择保存文件夹，每个壁纸包导出一个 GIF；同名自动加 `_2`；加密 `.tendiex` 逐个提示密码，取消即跳过。
+
+          ### Gifski 风格 GIF 编码器
+          - 首帧整帧 256 色（灰阶 / 彩色分开量化，保护 Dock 彩色图标不掉色）；后续帧只重写与上一帧有变化的像素（透明增量帧），并按变更区域裁剪 bbox。
+          - 逐帧小调色板（4/8/16/32/64/128/256 色中从最小可行开始试），LZW 最小码长随色数缩短；帧时延按累计时间取整到 10 ms 的整数倍，总时长精确。
+          - 含透明索引残影修复：变更像素不会再落到透明索引，避免黑发等暗部被当成透明而露出上一帧的小白条残影。
+
+          ### 2 MB 严格体积上限 + 自适应
+          - 默认上限 2,000,000 字节；超出时「分辨率优先」：先按约 12 fps 起编，超限按 sqrt(体积比) 等比缩分辨率（长边下限 240），到下限还超再按比例降帧；压完预算未用满会把分辨率涨回一点（从原始帧重采样）。
+          - 实测（Windows，iPhone 18 Pro / 17 Pro）：touka 245×532 / 61 帧 / 12.09 fps / 1.94 MB；juzo（18 Pro）272×591 / 1.95 MB；juzo（17 Pro）271×590 / 1.93 MB。
+
+          ### 验证
+          - 源码 `--selftest` 与打包版 exe `--selftest` 通过（含 GIF 主自测与 150 KB 上限自测）。
+          - 打包版 GUI 批量导出 touka + juzo 通过，逐帧与干净渲染对比无残影、图标颜色正常、无多余文字。
+
+          ## 发行包
+          - `WallpaperSimulator-v1.3.38-Windows-x64-fast.zip`（推荐，解压后运行 `壁纸机型模拟器_快速版.exe`）
+          - `SHA256SUMS.txt`（校验和）
+          - 说明：本次仅发布快速版；单文件 exe 仍为上一版 v1.3.31。
+          - Windows 版未做代码签名，首次运行可能被 SmartScreen 或杀毒软件提示；请确认文件来自本项目 Releases 后选择「更多信息 → 仍要运行」。
+          MD
+
+          printf '%s  %s\n' "0c8abafa7be65ccbd2a835ca3fdd2fcb9f35bff41f9fedda606a7eba9b334ff0" "WallpaperSimulator-v1.3.38-Windows-x64-fast.zip" > SHA256SUMS.txt
+
+          git config user.name "Memphis"
+          git config user.email "fyc9613451220@gmail.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "没有需要提交的改动"
+          else
+            git commit -m "发布 Windows v1.3.38：同步 GIF 导出（动态照片）源码、README 与更新说明"
+            git push origin HEAD:main
+          fi
+          git log --oneline -3
+
+      - name: Create Release windows-v1.3.38 and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TARGET="$(git rev-parse HEAD)"
+          if gh release view windows-v1.3.38 >/dev/null 2>&1; then
+            gh release edit windows-v1.3.38 --title "v1.3.38 · Windows" --notes-file docs/release_notes_windows_v1.3.38.md
+          else
+            gh release create windows-v1.3.38 --target "$TARGET" --title "v1.3.38 · Windows" --notes-file docs/release_notes_windows_v1.3.38.md
+          fi
+          gh release upload windows-v1.3.38 WallpaperSimulator-v1.3.38-Windows-x64-fast.zip SHA256SUMS.txt --clobber
+          gh release view windows-v1.3.38 --json tagName,name,assets --jq '{tag:.tagName,name:.name,assets:[.assets[]|{name,size}]}'
