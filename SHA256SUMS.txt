@@ -1,2 +1,1 @@
-8aa12c0456b4207cb7f942dc40989bdc2c65f8c69e588e08d617d5c2234325b2  WallpaperSimulator-v1.3.31-Windows-x64-fast.zip
-17b2cc6e34c0b9e8b2b0f68446a65db8f26e79d2a976c1dbb820b39316d02613  WallpaperSimulator-v1.3.31-Windows-x64.exe
+0c8abafa7be65ccbd2a835ca3fdd2fcb9f35bff41f9fedda606a7eba9b334ff0  WallpaperSimulator-v1.3.38-Windows-x64-fast.zip

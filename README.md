@@ -44,16 +44,16 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 最新版本为 `v2.1.0`（Mac 专属版本号：延续原生 Core Animation 预览 / 系统原生液态玻璃 / iPad 原生预览，并新增 GIF 导出（动态照片），详见下方更新日志）。**
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.38`；macOS 最新版本为 `v2.1.0`（Mac 专属版本号：延续原生 Core Animation 预览 / 系统原生液态玻璃 / iPad 原生预览，并新增 GIF 导出（动态照片），详见下方更新日志）。**
 
 > 再次提醒：**未知文件结构可能会出现显示问题**（错位、比例异常、缺图层、动画异常或黑屏等）；请先确认壁纸包结构是否在已验证范围内，再判断是否为渲染故障。
 
-### Windows（v1.3.31）
+### Windows（v1.3.38）
 
 | 版本 | 发行包文件 | 说明 |
 | --- | --- | --- |
-| 快速版（推荐） | [`WallpaperSimulator-v1.3.31-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快 |
-| 完整版（单文件） | [`WallpaperSimulator-v1.3.31-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢 |
+| 快速版（推荐） | [`WallpaperSimulator-v1.3.38-Windows-x64-fast.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.38/WallpaperSimulator-v1.3.38-Windows-x64-fast.zip) | 解压整个文件夹后运行里面的 `壁纸机型模拟器_快速版.exe`，启动更快；含 GIF 导出（动态照片）Gifski 风格编码器 + 2 MB 上限 + 残影修复 |
+| 完整版（单文件，上一版） | [`WallpaperSimulator-v1.3.31-Windows-x64.exe`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/WallpaperSimulator-v1.3.31-Windows-x64.exe) | 下载后双击即可运行，免安装；单文件启动稍慢（v1.3.38 本次仅发布快速版） |
 
 > 需要把 `.tendies` 加密成 `.tendiex` 或反向解密？请到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter) 的 [Releases](https://github.com/fyc9613451220-hue/tendies-converter/releases) 下载转换器。
 
@@ -62,7 +62,7 @@
 ### macOS（Apple Silicon）
 
 - 当前 macOS 发行包：[`WallpaperSimulator-v2.1.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v2.1.0/WallpaperSimulator-v2.1.0-macOS-arm64.zip)（**v2.1.0 为 macOS 专属版本号**：新增「GIF 导出（动态照片）」，使用 Gifski 风格编码器 + 2 MB 严格体积上限，详见下方更新日志）
-- 版本号说明：macOS 的 `v2.x` 与 Windows 的 `v1.3.x` 各自独立演进；Windows 版当前为 `v1.3.31`，不随 macOS v2.1.0 变更。
+- 版本号说明：macOS 的 `v2.x` 与 Windows 的 `v1.3.x` 各自独立演进；Windows 版当前为 `v1.3.38`，不随 macOS v2.1.0 变更。
 - 液态玻璃使用 macOS 26 起提供的系统原生 `NSGlassEffectView`；系统不支持原生液态玻璃时会自动回退到烘焙 UI 素材（其余原生预览功能不受影响）。
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
@@ -75,7 +75,7 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 
 ### 文件校验
 
-`windows-v1.3.31` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
+`windows-v1.3.38` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.38/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
 macOS `v2.1.0` 发行页附带 `SHA256SUMS-macOS.txt`（与 `WallpaperSimulator-v2.1.0-macOS-arm64.zip` 同目录），下载后可用 `shasum -a 256 -c SHA256SUMS-macOS.txt` 核对。
 
 ## 更新日志
@@ -98,6 +98,13 @@ macOS `v2.1.0` 发行页附带 `SHA256SUMS-macOS.txt`（与 `WallpaperSimulator-
 - **iPad 原生预览适配**：修复 iPad（无锁屏手电筒 / 相机按钮）在原生导出时被强制要求锁屏按钮素材而报「缺少分层锁屏 UI 素材」、无法进入原生预览的问题；iPad 的 Locked / Unlock / Sleep / 状态动画 四种状态均可导出并进入原生预览，玻璃时钟 / Dock / 搜索胶囊 / 下拉玻璃卡片与 Python 预览同源，不显示灵动岛与锁屏按钮；iPhone SE 等无底部横条机型的判断一并修正。
 - **其他修复**：锁屏下滑 / 回锁时的玻璃卡片与小白条过渡、Dock 下滑退出节奏、时间图层与灵动岛层级、玻璃时钟亮度与高光、iPhone 锁屏日期无阴影、Dock 圆角等多项视觉与动效调校；原生导出缓存键升级到 v34，避免复用旧版缓存场景。
 - **发行包**：macOS 专属 `WallpaperSimulator-v2.0.0-macOS-arm64.zip`，由 GitHub Actions 在 Apple Silicon 云端构建并运行 `--selftest` 冒烟测试；Windows 版 `v1.3.31` 发行包不变。
+
+### v1.3.38（2026-12-23，Windows 版：GIF 导出 / 动态照片）
+
+- **新增「GIF 导出（动态照片）…」**：位于「状态动画(批量)…」下方；只导出手机屏幕内容（像真机录屏，没有标题 / 状态标签 / 页脚文字），循环顺序：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁；2 MB 严格体积上限，超出时「分辨率优先」自适应（长边下限 240，仍超再降帧）。
+- **Gifski 风格 GIF 编码器**：首帧 256 色（灰阶 / 彩色分开量化，Dock 图标不掉色），后续帧透明增量帧 + bbox 裁剪 + 逐帧小调色板（4–256 色自适应）+ 小码长 LZW + 精确帧时延；含透明索引残影修复（避免暗部被当透明而露出上一帧白色横条残影）。
+- **实测**（iPhone 18 Pro / 17 Pro）：touka 245×532 / 61 帧 / 12.09 fps / 1.94 MB；juzo（18 Pro）272×591 / 1.95 MB；juzo（17 Pro）271×590 / 1.93 MB。
+- **发行包**：本次发布 `WallpaperSimulator-v1.3.38-Windows-x64-fast.zip`（快速版）；单文件 exe 仍为 v1.3.31。
 
 ### v1.3.31（2026-12-20：Windows 版——修复复杂包播放卡顿与像素画放大发糊）
 
