@@ -32,6 +32,7 @@
 - **单机型放大预览**：在网格里点击任意机型卡片即可放大查看单机型细节（原画高清重新渲染），支持滚轮 1×–3× 缩放、按住拖动平移、双击复位，按 Esc 或点右上角按钮退出；放大状态下也能切换状态帧、播放动画。
 - **状态动画**：状态帧一栏新增 **「状态动画」** 选项，按 `.tendies` / `.tendiex` 包内的 `stateTransitions` 规则循环播放「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」完整过渡动画（含弹簧缓动与全天候减暗），任意壁纸包都能直接预览。
 - **单机型状态动画批量导出**：只勾选 1 个机型后，点击 **「🎬 单机型状态动画（可批量）…」** 可一次选择多个 `.tendies` / `.tendiex` 壁纸包，为每个包分别导出一段「锁屏 → 解锁 → 回锁 → 全天候 → 回锁」循环视频（MP4，后台线程渲染并显示进度；缺少视频编码库时回退 GIF）。
+- **GIF 导出（动态照片，v2.1.0）**：macOS 版在左侧「状态动画(批量)…」下方新增「📷 GIF 导出(动态照片)…」：只勾选 1 个机型后可多选 `.tendies` / `.tendiex` 壁纸包，每个包导出一个只有手机屏幕内容（像真机录屏、没有标题 / 状态标签 / 页脚文字）的循环 GIF，循环顺序为「锁屏 → 上滑解锁 → 桌面 → 回锁 → 全天候 → 回锁」。采用 Gifski 风格编码（首帧 256 色灰阶 / 彩色分开量化、逐帧小调色板 + 透明增量帧 + bbox 裁剪 + 小码长 LZW + 精确帧时延）、2 MB 严格体积上限与「分辨率优先」自适应；含透明索引残影修复。
 - **配套转换器**：`tendies ↔ tendiex` 转换器已拆分到独立仓库 [tendies-converter](https://github.com/fyc9613451220-hue/tendies-converter)，可把 `.tendies` 加密成 `.tendiex`，或把 `.tendiex` 解密回 `.tendies`，生成的 `.tendiex` 可直接在本模拟器中打开测试。
 - **模拟锁屏界面**：叠加模拟时间、日期、状态栏、信号 / Wi-Fi / 苹果样式电量图标、灵动岛、刘海、iPad 状态栏等；iPhone 18 Pro / 18 Pro Max 使用更小的新尺寸灵动岛（15.66 × 6.07 mm，约 95 × 37 pt）。
 - **拖放与导入**：支持直接把文件拖进窗口，或通过按钮打开 `.tendies`、`.tendiex`、PNG / JPG 预览图。
@@ -43,7 +44,7 @@
 
 ## 下载与运行
 
-所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 最新版本为 `v2.0.0`（Mac 专属版本号：新增原生 Core Animation 预览、系统原生液态玻璃与 iPad 原生预览，详见下方更新日志）。**
+所有可执行文件统一放在 GitHub 的 **[Releases 发行页](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/latest)** 中。**当前 Windows 最新版本为 `v1.3.31`；macOS 最新版本为 `v2.1.0`（Mac 专属版本号：延续原生 Core Animation 预览 / 系统原生液态玻璃 / iPad 原生预览，并新增 GIF 导出（动态照片），详见下方更新日志）。**
 
 > 再次提醒：**未知文件结构可能会出现显示问题**（错位、比例异常、缺图层、动画异常或黑屏等）；请先确认壁纸包结构是否在已验证范围内，再判断是否为渲染故障。
 
@@ -60,8 +61,8 @@
 
 ### macOS（Apple Silicon）
 
-- 当前 macOS 发行包：[`WallpaperSimulator-v2.0.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v2.0.0/WallpaperSimulator-v2.0.0-macOS-arm64.zip)（**v2.0.0 为 macOS 专属版本号**：原生 Core Animation 预览、系统原生液态玻璃、iPad 原生预览，详见下方更新日志）
-- 版本号说明：macOS 的 `v2.x` 与 Windows 的 `v1.3.x` 各自独立演进；Windows 版当前为 `v1.3.31`，不随 macOS v2.0.0 变更。
+- 当前 macOS 发行包：[`WallpaperSimulator-v2.1.0-macOS-arm64.zip`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/v2.1.0/WallpaperSimulator-v2.1.0-macOS-arm64.zip)（**v2.1.0 为 macOS 专属版本号**：新增「GIF 导出（动态照片）」，使用 Gifski 风格编码器 + 2 MB 严格体积上限，详见下方更新日志）
+- 版本号说明：macOS 的 `v2.x` 与 Windows 的 `v1.3.x` 各自独立演进；Windows 版当前为 `v1.3.31`，不随 macOS v2.1.0 变更。
 - 液态玻璃使用 macOS 26 起提供的系统原生 `NSGlassEffectView`；系统不支持原生液态玻璃时会自动回退到烘焙 UI 素材（其余原生预览功能不受影响）。
 - 仅支持 Apple Silicon（M1 / M2 / M3 / M4 等 arm64）Mac，Intel 芯片需从源码构建。
 - 预编译包为 ad-hoc 本地签名，**未做 Apple 公证**。首次打开请右键点 `.app` → 「打开」→「仍要打开」；如果提示「已损坏，无法打开」，在终端执行：
@@ -75,9 +76,18 @@ xattr -dr com.apple.quarantine "/Applications/壁纸机型模拟器.app"
 ### 文件校验
 
 `windows-v1.3.31` 发行页附带 [`SHA256SUMS.txt`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/download/windows-v1.3.31/SHA256SUMS.txt)，仓库根目录也保留一份 [`SHA256SUMS.txt`](SHA256SUMS.txt) 供核对。
-macOS `v2.0.0` 发行页附带 `SHA256SUMS-macOS.txt`（与 `WallpaperSimulator-v2.0.0-macOS-arm64.zip` 同目录），下载后可用 `shasum -a 256 -c SHA256SUMS-macOS.txt` 核对。
+macOS `v2.1.0` 发行页附带 `SHA256SUMS-macOS.txt`（与 `WallpaperSimulator-v2.1.0-macOS-arm64.zip` 同目录），下载后可用 `shasum -a 256 -c SHA256SUMS-macOS.txt` 核对。
 
 ## 更新日志
+
+### v2.1.0（2026-12-23，macOS 专属版：GIF 导出 / 动态照片）
+
+**版本号说明**：`2.1.0` 是 macOS 专属版本号（延续 v2.0.0 的液态玻璃与原生显示）；Windows 版独立维护，不随本版变更。
+
+- **新增「GIF 导出（动态照片）…」**：左侧「状态动画(批量)…」下方新增按钮；导出只有手机屏幕内容的循环 GIF（像真机录屏，没有标题 / 状态标签 / 页脚文字），循环顺序：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁。
+- **Gifski 风格 GIF 编码器（与 Windows 版 GIF 导出一致）**：首帧 256 色（灰阶 / 彩色分开量化，保护彩色 Dock 图标），后续帧只重写变化像素（透明增量帧）并按变更区域裁剪 bbox；逐帧小调色板（4/8/16/32/64/128/256 色自适应）+ 小码长 LZW + 精确帧时延；含透明索引残影修复（避免暗部被当透明而露出上一帧白色残影）。
+- **2 MB 严格体积上限**：超出时「分辨率优先」自动等比缩分辨率（长边下限 240），到下限还超再按比例降帧；压完预算未用满时把分辨率涨回一点。实测 touka / juzo 三个组合均 ≤ 2 MB。
+- **测试**：`--selftest` 新增 GIF 与体积上限自测，源码与打包 .app 均通过；打包后 GUI 批量导出实测通过，逐帧与干净渲染比对无残影、图标颜色正常、无多余文字。
 
 ### v2.0.0（2026-12-21，macOS 专属版：原生 Core Animation 预览 / 液态玻璃 / iPad 原生预览）
 
@@ -340,7 +350,7 @@ bash build_mac.command
 - 在仓库 **Actions → Build macOS App → Run workflow** 手动触发；
 - 推送 `v*` 标签：自动上传 `WallpaperSimulator-vX.Y.Z-macOS-arm64.zip` 到对应的 GitHub Release。
 
-日常（非标签）构建的产物会上传到 Actions 的 Artifacts，并同步更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)（文件名固定为 `WallpaperSimulator-macOS-arm64.zip`，每次覆盖更新）；当 `src/mac/壁纸机型模拟器_mac.py` 的 `APP_VERSION` 为 `2.0.0` 时，工作流还会在 `main` 推送后自动创建/更新正式 Release `v2.0.0` 并上传 `WallpaperSimulator-v2.0.0-macOS-arm64.zip` 与 `SHA256SUMS.txt`。
+日常（非标签）构建的产物会上传到 Actions 的 Artifacts，并同步更新到 Releases 的预发布页 [`mac-latest`](https://github.com/fyc9613451220-hue/ios-wallpaper-simulator/releases/tag/mac-latest)（文件名固定为 `WallpaperSimulator-macOS-arm64.zip`，每次覆盖更新）；当 `src/mac/壁纸机型模拟器_mac.py` 的 `APP_VERSION` 为 `2.1.0` 时，工作流还会在 `main` 推送后自动创建/更新正式 Release `v2.1.0` 并上传 `WallpaperSimulator-v2.1.0-macOS-arm64.zip` 与 `SHA256SUMS.txt`。
 
 ## 目录结构
 

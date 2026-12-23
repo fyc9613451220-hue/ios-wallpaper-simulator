@@ -51,7 +51,7 @@ except Exception:
     pass
 
 APP_TITLE = '壁纸机型模拟器'
-APP_VERSION = '2.0.0'
+APP_VERSION = '2.1.0'
 APP_FULL_TITLE = '%s v%s' % (APP_TITLE, APP_VERSION)
 
 # ---------------------------------------------------------------- 运行日志（排查闪退用）
@@ -4015,6 +4015,610 @@ def export_single_state_animations_batch(items, dev, outdir, anchor='center', wi
             _log('批量导出: 第 %d 个成功: %s' % (idx + 1, res[0]))
             results.append((res[0], base, res[4]))
     _log('批量导出结束: 成功 %d 个, 失败 %d 个' % (len(results), len(errors)))
+    return results, errors
+
+
+# ---------------------------------------------------------------- 单机型状态动画 GIF（动态照片）导出
+STATE_GIF_FPS = 20          # GIF 默认请求帧率（50ms/帧；有体积上限时先降到 12 fps 再起编）
+STATE_GIF_THUMB_H = 720     # GIF 画面最长边（竖屏机型即高度，约 9:19.5，接近真机屏幕比例）
+STATE_GIF_COLORS = 256      # GIF 调色板最大颜色数
+STATE_GIF_SAT_CHROMA = 28   # 彩色像素判定阈值（RGB 最大/最小通道差）；超过的像素单独分配调色板色阶
+STATE_GIF_MAX_BYTES = 2000000   # GIF 输出体积上限（2 MB = 2,000,000 字节，严格不超 2 MB）：超出时自动等比缩分辨率重压
+STATE_GIF_MAX_FPS_CAP = 12.0    # 有体积上限时的起始帧率上限（20 → 约 12 fps，分辨率不动）
+STATE_GIF_HIRES_COLORS = 128    # 旧版色数阶梯常量（保留兼容）
+STATE_GIF_MIN_FPS = 8.0         # 分辨率缩到下限后仍超限时按比例降帧
+STATE_GIF_MIN_THUMB_H = 240     # 超限缩分辨率时的长边下限（到下限还超再按比例降帧）
+STATE_GIF_DELTA_THRESH = 12     # v1.3.37：相邻帧 RGB 最大通道差 ≤ 此值视为未变化（写透明增量，不重写像素）
+STATE_GIF_E_MEAN = 6.0          # v1.3.37：逐帧小调色板允许的平均误差（0–255）
+STATE_GIF_E_P99 = 40.0          # v1.3.37：逐帧小调色板允许的 99 分位误差
+
+
+def _state_gif_screen_rgb(im):
+    """把 ThumbRenderer 输出的屏幕帧转成「真机录屏」式的满幅矩形画面：只保留屏幕里的内容，
+    去掉圆角遮罩的 alpha（四角仍为屏幕画面），不加任何边框、标题、状态标签或页脚文字。"""
+    if im.mode == 'RGBA':
+        return Image.merge('RGB', im.split()[:3])
+    return im.convert('RGB')
+
+
+def _state_gif_quant_palette(arr, k):
+    """把 N×3 的 uint8 像素数组量化成 k 色调色板，返回长度 k*3 的 RGB 列表。"""
+    np = _c2_np()
+    if np is None or arr is None or k < 2 or len(arr) == 0:
+        return []
+    arr = np.ascontiguousarray(arr.astype(np.uint8))
+    w = 512
+    h = max(1, (len(arr) + w - 1) // w)
+    pad = h * w - len(arr)
+    if pad:
+        arr = np.concatenate([arr, arr[:pad]], 0)
+    k = int(max(2, min(256, k)))
+    try:
+        q = Image.fromarray(arr.reshape(h, w, 3), 'RGB').quantize(colors=k, method=Image.MEDIANCUT)
+        p = list(q.getpalette() or [])[:k * 3]
+    except Exception:
+        p = []
+    if len(p) < k * 3:
+        p += [0] * (k * 3 - len(p))
+    return p
+
+
+def _state_gif_split_palette(pix, k):
+    """v1.3.37：灰阶/彩色分开量化（保护彩色 Dock 图标不被大片灰阶漫画挤出调色板），返回 k*3 调色板。"""
+    np = _c2_np()
+    k = int(max(2, min(256, k)))
+    if np is None or pix is None or len(pix) == 0 or k < 4:
+        return _state_gif_quant_palette(pix, k)
+    x = pix.astype(np.int16)
+    chroma = x.max(axis=1) - x.min(axis=1)
+    sat_mask = chroma >= STATE_GIF_SAT_CHROMA
+    sat = pix[sat_mask]
+    neu = pix[~sat_mask]
+    if len(sat) == 0 or len(neu) == 0:
+        return _state_gif_quant_palette(pix, k)
+    share = float(len(sat)) / float(max(1, len(pix)))
+    n_color = int(round(k * max(0.14, min(0.65, share * 1.6))))
+    n_color = max(1, min(k - 1, n_color))
+    if k >= 12:
+        n_color = max(2, min(k - 2, n_color))
+    return _state_gif_quant_palette(sat, n_color) + _state_gif_quant_palette(neu, k - n_color)
+
+
+def _state_gif_palette(rgbs, colors=STATE_GIF_COLORS):
+    """从整段动画里均匀抽样像素，求一套所有帧共用的全局调色板（旧编码器/无 numpy 兜底用）。"""
+    if not rgbs:
+        return None
+    n_total = max(2, min(256, int(colors)))
+    step = max(1, len(rgbs) // 25)
+    samp = rgbs[::step][:25]
+    np = _c2_np()
+    pal = []
+    if np is not None:
+        try:
+            px = np.concatenate([np.asarray(f, dtype=np.uint8)[::2, ::2].reshape(-1, 3) for f in samp], 0)
+            chroma = px.max(axis=1).astype(np.int16) - px.min(axis=1)
+            sat_mask = chroma >= STATE_GIF_SAT_CHROMA
+            sat = px[sat_mask]
+            neu = px[~sat_mask]
+            if len(sat) == 0:
+                n_color = 0
+            else:
+                share = float(len(sat)) / float(max(1, len(px)))
+                n_color = int(round(n_total * max(0.20, min(0.65, share * 1.6))))
+                n_color = max(24, min(n_total - 32, n_color))
+            if n_color >= 2:
+                pal += _state_gif_quant_palette(sat, n_color)
+            n_neu = n_total - (n_color if n_color >= 2 else 0)
+            if n_neu >= 2:
+                pal += _state_gif_quant_palette(neu, n_neu)
+        except Exception:
+            pal = []
+    if not any(pal):
+        smalls = [f.resize((max(1, f.size[0] // 3), max(1, f.size[1] // 3)), Image.BILINEAR).convert('RGB')
+                  for f in samp[:12]]
+        sw, sh = smalls[0].size
+        cols = 4
+        rows = (len(smalls) + cols - 1) // cols
+        mont = Image.new('RGB', (cols * sw, rows * sh))
+        for i, s in enumerate(smalls):
+            mont.paste(s, ((i % cols) * sw, (i // cols) * sh))
+        return mont.quantize(colors=n_total, method=Image.MEDIANCUT)
+    pal = list(pal)[:n_total * 3]
+    if len(pal) < n_total * 3:
+        pal += [0] * (n_total * 3 - len(pal))
+    img = Image.new('P', (1, 1))
+    img.putpalette(pal)
+    return img
+
+
+def _state_gif_pick_frames(rgbs, n_new):
+    """从已渲染好的帧序列里均匀抽 n_new 帧（超体积时降帧率用，不必重新渲染）。"""
+    n0 = len(rgbs)
+    if n_new >= n0 or n_new < 2:
+        return list(rgbs)
+    return [rgbs[int(round(i * (n0 - 1) / float(n_new - 1)))] for i in range(n_new)]
+
+
+# ---------- v1.3.37：Gifski 风格 GIF 编码器（逐帧小调色板 + 透明增量帧 + bbox 裁剪 + 小码长 LZW + 精确帧时延） ----------
+def _state_gif_lzw_encode(data, mcs):
+    """GIF 变长 LZW 编码（返回压缩字节流，未分块）。mcs = 最小码长（4 色表=2bit、16 色表=4bit、256 色表=8bit）。"""
+    clear = 1 << mcs
+    eoi = clear + 1
+    out = bytearray()
+    out_append = out.append
+    tbl = {}
+    tbl_get = tbl.get
+    bitbuf = 0
+    bitcnt = 0
+    code_size = mcs + 1
+    next_code = eoi + 1
+    bitbuf |= clear << bitcnt
+    bitcnt += code_size
+    while bitcnt >= 8:
+        out_append(bitbuf & 0xFF)
+        bitbuf >>= 8
+        bitcnt -= 8
+    it = iter(data)
+    prefix = next(it)
+    for c in it:
+        key = (prefix << 8) | c
+        v = tbl_get(key)
+        if v is not None:
+            prefix = v
+            continue
+        bitbuf |= prefix << bitcnt
+        bitcnt += code_size
+        while bitcnt >= 8:
+            out_append(bitbuf & 0xFF)
+            bitbuf >>= 8
+            bitcnt -= 8
+        if next_code < 4096:
+            tbl[key] = next_code
+            next_code += 1
+            if next_code > (1 << code_size) and code_size < 12:
+                code_size += 1
+        else:
+            bitbuf |= clear << bitcnt
+            bitcnt += code_size
+            while bitcnt >= 8:
+                out_append(bitbuf & 0xFF)
+                bitbuf >>= 8
+                bitcnt -= 8
+            tbl.clear()
+            tbl_get = tbl.get
+            next_code = eoi + 1
+            code_size = mcs + 1
+        prefix = c
+    bitbuf |= prefix << bitcnt
+    bitcnt += code_size
+    while bitcnt >= 8:
+        out_append(bitbuf & 0xFF)
+        bitbuf >>= 8
+        bitcnt -= 8
+    bitbuf |= eoi << bitcnt
+    bitcnt += code_size
+    while bitcnt >= 8:
+        out_append(bitbuf & 0xFF)
+        bitbuf >>= 8
+        bitcnt -= 8
+    if bitcnt:
+        out_append(bitbuf & 0xFF)
+    return bytes(out)
+
+
+def _state_gif_subblocks(data):
+    """GIF 数据子块分块（每块 ≤255 字节，0 结尾）。"""
+    out = bytearray()
+    for i in range(0, len(data), 255):
+        chunk = data[i:i + 255]
+        out.append(len(chunk))
+        out += chunk
+    out.append(0)
+    return bytes(out)
+
+
+def _state_gif_rgb_pal(pal, P):
+    """把调色板列表整理成 P×3 的 uint8 数组（不足补 0）。"""
+    np = _c2_np()
+    arr = np.zeros((P, 3), dtype=np.uint8)
+    m = min(P, len(pal) // 3)
+    if m > 0:
+        arr[:m] = np.asarray(pal[:m * 3], dtype=np.uint8).reshape(m, 3)
+    return arr
+
+
+def _state_gif_pal_image(pal, P):
+    """构造 Pillow 映射用的调色板图像（只用到前 P 项）。"""
+    img = Image.new('P', (1, 1))
+    full = list(pal[:P * 3])
+    if len(full) < 768:
+        full += [0] * (768 - len(full))
+    img.putpalette(full[:768])
+    return img
+
+
+def _state_gif_pal_err(pix, pal, k):
+    """抽样估算像素对调色板的误差：(平均误差, 99 分位最大通道误差)。"""
+    np = _c2_np()
+    p = np.asarray(pal[:k * 3], dtype=np.int16).reshape(-1, 3)
+    if len(p) == 0 or len(pix) == 0:
+        return 999.0, 999.0
+    x = pix.astype(np.int16)
+    best = np.full(len(x), 1e9, dtype=np.float32)
+    bd = np.zeros((len(x), 3), dtype=np.int16)
+    ar = np.arange(len(x))
+    for i in range(0, len(p), 64):
+        pp = p[i:i + 64]
+        d = np.abs(x[:, None, :] - pp[None, :, :]).sum(axis=2)
+        j = d.argmin(axis=1)
+        m = d[ar, j].astype(np.float32)
+        upd = m < best
+        best[upd] = m[upd]
+        bd[upd] = pp[j[upd]]
+    err = np.abs(x - bd).max(axis=1)
+    return float(err.mean()), float(np.percentile(err, 99))
+
+
+def _state_gif_encode_pil(rgbs, dur, colors=STATE_GIF_COLORS, dither=None):
+    """旧版 Pillow 编码（无 numpy 环境兜底）：全局调色板 + Floyd–Steinberg 抖动。"""
+    if dither is None:
+        dither = Image.FLOYDSTEINBERG
+    pal = _state_gif_palette(rgbs, colors)
+    try:
+        frames = [f.quantize(palette=pal, dither=dither) for f in rgbs]
+    except Exception:
+        frames = [f.quantize(palette=pal, dither=Image.NONE) for f in rgbs]
+    n = len(rgbs)
+    dur_ms = max(20, int(round(1000.0 * dur / n)))
+    buf = io.BytesIO()
+    frames[0].save(buf, format='GIF', save_all=True, append_images=frames[1:],
+                   duration=dur_ms, loop=0, optimize=True)
+    return buf.getvalue()
+
+
+def _state_gif_encode_bytes(rgbs, dur, colors=STATE_GIF_COLORS, dither=None,
+                            e_mean=None, e_p99=None, max_palette=256, stop_over=0):
+    """v1.3.37 Gifski 风格编码：把帧序列（PIL RGB 图或 H×W×3 uint8）编成 GIF 字节串。
+    - 首帧整帧 256 色（灰阶/彩色分开量化）；后续帧只重写「与上一帧原始画面相比有变化」的像素，
+      其余写透明索引（帧处置=保留），LZW 对大片连续透明游程几乎零开销；
+    - 增量帧调色板按变更像素自适应（4/8/16/32/64/128/256 表，含 1 个透明索引），从最小的开始试，
+      第一套满足 (e_mean, e_p99) 误差预算的就用；表越小 LZW 最小码长越短（16 色表只要 4bit 码），
+      所以增量帧常常只有 20~30 KB；
+    - 只写变更像素的 bbox；帧时延按累计时间取整为 10ms 的整数倍（12fps → 80/90ms 交替），总时长精确；
+    - 没变化的帧合并到上一帧时延里；stop_over>0 时一旦累计体积超过该值立即返回 None（自动压体积早停用）。"""
+    np = _c2_np()
+    if np is None:
+        return _state_gif_encode_pil(rgbs, dur, colors, dither)
+    if e_mean is None:
+        e_mean = STATE_GIF_E_MEAN
+    if e_p99 is None:
+        e_p99 = STATE_GIF_E_P99
+    n = len(rgbs)
+    if n <= 0:
+        return b''
+    first = rgbs[0]
+    if isinstance(first, Image.Image):
+        W, H = first.size
+    else:
+        H, W = first.shape[:2]
+    # 帧时延（厘秒）：累计时间取整，精确贴合总时长（如 12fps → 8/8/9cs 交替；7.93fps → 12/13cs 交替）
+    cs = []
+    for i in range(n):
+        a = int(round(1000.0 * i * dur / n / 10.0))
+        b = int(round(1000.0 * (i + 1) * dur / n / 10.0))
+        cs.append(max(2, b - a))
+    max_pal = max(4, min(256, int(colors), int(max_palette or colors)))
+    cands = [p for p in (4, 8, 16, 32, 64, 128, 256) if p <= max_pal]
+    if not cands:
+        cands = [4]
+    out = bytearray(b'GIF89a')
+    out += struct.pack('<HHBBB', W, H, 0x80, 0, 0)   # 逻辑屏幕描述符：带 2 项占位全局色表（与 gifski 一致）
+    out += bytes([0, 0, 0, 255, 255, 255])
+    out += b'\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00'   # loop=0 无限循环
+
+    def _flush(rec):
+        dly, x, y, w, h, P, idx, trans, pal_b = rec
+        tf = 1 if trans >= 0 else 0
+        out.extend((0x21, 0xF9, 0x04, (1 << 2) | tf, dly & 0xFF, (dly >> 8) & 0xFF,
+                    trans if trans >= 0 else 0, 0))
+        sz = int(math.log2(P)) - 1
+        out.append(0x2C)
+        out.extend((x & 0xFF, x >> 8, y & 0xFF, y >> 8, w & 0xFF, w >> 8, h & 0xFF, h >> 8, 0x80 | sz))
+        out.extend(pal_b)
+        mcs = max(2, int(math.log2(P)))
+        out.append(mcs)
+        out.extend(_state_gif_subblocks(_state_gif_lzw_encode(idx.tobytes(), mcs)))
+
+    pending = None
+    prev_raw = None
+    displayed = None
+    SAMP_MAX = 24000
+    for i in range(n):
+        fr = rgbs[i]
+        if isinstance(fr, Image.Image):
+            f = np.asarray(fr if fr.mode == 'RGB' else fr.convert('RGB'), dtype=np.uint8)
+        else:
+            f = np.asarray(fr, dtype=np.uint8)
+        if displayed is None:
+            # 首帧：整帧写入（256 色，灰阶/彩色分开量化）
+            pal = _state_gif_split_palette(f.reshape(-1, 3), min(int(colors), 256))
+            pim = _state_gif_pal_image(pal, 256)
+            q = Image.fromarray(f, 'RGB').quantize(
+                palette=pim, dither=(Image.FLOYDSTEINBERG if dither is None else dither))
+            idx = np.asarray(q, dtype=np.uint8)
+            used = int(idx.max()) + 1
+            P = 2
+            while P < used and P < 256:
+                P *= 2
+            rgb_pal = _state_gif_rgb_pal(pal, P)
+            displayed = rgb_pal[idx]
+            pending = (cs[i], 0, 0, W, H, P, idx, -1, rgb_pal.tobytes())
+            prev_raw = f
+            continue
+        # 变化检测：和上一帧原始画面比（≤ 阈值视为没变 → 透明，不动调色板）
+        df = np.abs(f.astype(np.int16) - prev_raw.astype(np.int16)).max(axis=2)
+        need = df > STATE_GIF_DELTA_THRESH
+        prev_raw = f
+        cnt = int(need.sum())
+        if cnt == 0:
+            d0, x0, y0, w0, h0, P0, idx0, t0, pb0 = pending
+            pending = (d0 + cs[i], x0, y0, w0, h0, P0, idx0, t0, pb0)
+            continue
+        pix = f[need]
+        samp = pix[::max(1, len(pix) // SAMP_MAX)]
+        chosen_P, qpal = cands[-1], None
+        for P in cands:
+            k = P - 1
+            if P == cands[-1]:
+                qpal = _state_gif_split_palette(pix if len(pix) <= 60000 else samp, k)
+                chosen_P = P
+                break
+            qp = _state_gif_split_palette(samp, k)
+            em, e99 = _state_gif_pal_err(samp, qp, k)
+            if em <= e_mean and e99 <= e_p99:
+                chosen_P, qpal = P, qp
+                break
+        P = chosen_P
+        if P > 4 and qpal is not None and len(pix) > len(samp):
+            qpal = _state_gif_split_palette(pix if len(pix) <= 60000 else samp, P - 1)
+        trans = P - 1
+        pim = _state_gif_pal_image(qpal, P)
+        idx_all = np.array(Image.fromarray(f, 'RGB').quantize(palette=pim, dither=Image.FLOYDSTEINBERG),
+                           dtype=np.uint8)
+        rgb_pal = _state_gif_rgb_pal(qpal, P)
+        # v1.3.38 修复：调色板第 P-1 项是透明索引占位（补的纯黑），量化/抖动会把暗部像素
+        # （尤其大面积黑发）映射到 P-1；若直接写入，GIF 解码器会把它当「透明」跳过，
+        # 于是这些位置保留上一帧的旧画面（例如解锁时滑过的白色小白条残影）。
+        # 这里把这些像素改映射到 0..P-2 里最近的真实颜色，保证变更像素永远不落到透明索引。
+        _bad = (idx_all == trans)
+        if _bad.any():
+            _pok = rgb_pal[:trans].astype(np.int16)
+            _bx = f[_bad].astype(np.int16)
+            _ni = np.empty(len(_bx), dtype=np.uint8)
+            for _s0 in range(0, len(_bx), 16384):
+                _seg = _bx[_s0:_s0 + 16384]
+                _d = np.abs(_seg[:, None, :] - _pok[None, :, :]).sum(axis=2)
+                _ni[_s0:_s0 + 16384] = _d.argmin(axis=1).astype(np.uint8)
+            idx_all[_bad] = _ni
+        new_disp = rgb_pal[idx_all]
+        changed = need & np.any(new_disp != displayed, axis=2)
+        if not changed.any():
+            d0, x0, y0, w0, h0, P0, idx0, t0, pb0 = pending
+            pending = (d0 + cs[i], x0, y0, w0, h0, P0, idx0, t0, pb0)
+            continue
+        ys, xs = np.nonzero(changed)
+        y0, y1, x0, x1 = int(ys.min()), int(ys.max()) + 1, int(xs.min()), int(xs.max()) + 1
+        sub = idx_all[y0:y1, x0:x1].copy()
+        sub[~changed[y0:y1, x0:x1]] = trans
+        _flush(pending)
+        if stop_over and len(out) > stop_over:
+            return None
+        pending = (cs[i], x0, y0, x1 - x0, y1 - y0, P, sub, trans, rgb_pal.tobytes())
+        displayed = np.where(changed[..., None], new_disp, displayed)
+    if pending is not None:
+        _flush(pending)
+    out.append(0x3B)
+    if stop_over and len(out) > stop_over:
+        return None
+    return bytes(out)
+
+
+def export_single_state_gif(pkg, dev, out_path, anchor='center', with_ui=True,
+                            fps=STATE_GIF_FPS, thumb_h=STATE_GIF_THUMB_H,
+                            colors=STATE_GIF_COLORS, progress=None, cancel_event=None,
+                            max_bytes=STATE_GIF_MAX_BYTES):
+    """导出单机型 GIF（动态照片）：画面只有手机屏幕内容（像真机录屏），没有标题/状态标签/页脚文字。
+    循环顺序与「状态动画」完全一致：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁。
+    - v1.3.37 起用 Gifski 风格编码：逐帧小调色板（灰阶/彩色分开量化）+ 透明增量帧 + bbox 裁剪 +
+      小码长 LZW + 精确帧时延（见 _state_gif_encode_bytes）；
+    - 体积上限 max_bytes（默认 2 MB，严格不超）——「分辨率优先」：
+      ① 有上限且请求帧率 >12 时，直接按约 12 fps 起编；
+      ② 超限：按 sqrt(体积比) 一次等比缩分辨率（长边下限 240），压进为止；到下限还超再按比例降帧；
+      ③ 压完若预算还没用满，把分辨率按比例涨回一点（从原始帧重采样，尽量吃满预算）；
+    - 返回 (实际保存路径, 帧数, 帧率, 时长秒, 说明文字)。"""
+    pkg_eff = _single_state_cycle_pkg(pkg)
+    dur = float(transition_cycle(pkg_eff)['total'])
+    fps = max(4.0, min(30.0, float(fps)))
+    try:
+        _cap_probe = int(max_bytes or 0)
+    except Exception:
+        _cap_probe = 0
+    if _cap_probe > 0 and fps > STATE_GIF_MAX_FPS_CAP + 0.5:
+        fps = STATE_GIF_MAX_FPS_CAP
+    n = max(2, int(round(dur * fps)))
+    fps_eff = n / dur
+    th = int(thumb_h)
+    if dev[1] > dev[2]:                     # 横屏（宽 > 高）：把最长边限制在 thumb_h
+        th = max(120, int(round(thumb_h * dev[2] / float(dev[1]))))
+    tr = ThumbRenderer(pkg_eff, dev, pkg['W'], pkg['H'], anchor, with_ui, th, prefer_orig=True, fast=True)
+    tw = tr.tw
+    # 多线程共用 pkg：先把原图素材解码完，避免线程里重复读同一个 zip
+    try:
+        for _gl, _st in pkg_eff['groups']:
+            for _L in _gl:
+                _a = _L['asset']
+                if _a not in pkg_eff['orig']:
+                    pkg_eff['orig'][_a] = Image.open(
+                        io.BytesIO(pkg_eff['z'].read(_a))).convert('RGBA')
+    except Exception:
+        pass
+    nw = max(1, min(4, (os.cpu_count() or 4) - 1, max(1, n // 16)))
+    trs = [tr]
+    for _ in range(nw - 1):
+        trs.append(ThumbRenderer(pkg_eff, dev, pkg['W'], pkg['H'], anchor, with_ui, th,
+                                 prefer_orig=True, fast=True))
+    _log('GIF导出: 开始 %s dev=%s %dx%d 帧=%d fps=%.2f 时长=%.3fs 线程=%d' % (
+        os.path.basename(out_path), dev[0], tw, th, n, fps_eff, dur, nw))
+
+    def _render_idx(i):
+        if cancel_event is not None and cancel_event.is_set():
+            return None
+        return _state_gif_screen_rgb(trs[i % nw].render(TRANS_STATE, dur * i / n))
+
+    rgbs = []
+    try:
+        if nw <= 1:
+            for i in range(n):
+                im = _render_idx(i)
+                if im is None:
+                    raise _ExportCancelled()
+                rgbs.append(im)
+                if progress:
+                    progress(i + 1, n)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+            _pool = ThreadPoolExecutor(max_workers=nw)
+            try:
+                _chunk = max(nw * 2, 8)
+                for c0 in range(0, n, _chunk):
+                    c1 = min(n, c0 + _chunk)
+                    chunk_res = list(_pool.map(_render_idx, range(c0, c1)))
+                    for k, im in enumerate(chunk_res):
+                        if im is None:
+                            raise _ExportCancelled()
+                        rgbs.append(im)
+                        if progress:
+                            progress(c0 + k + 1, n)
+            finally:
+                _pool.shutdown(wait=True)
+    except _ExportCancelled:
+        try:
+            if os.path.exists(out_path):
+                os.remove(out_path)
+        except OSError:
+            pass
+        raise
+    # 编码 + 体积上限（默认 2 MB）——Gifski 风格编码 + 「分辨率优先」自适应：
+    #   超限 → 按 sqrt(体积比) 等比缩分辨率（长边下限 240）→ 到下限还超再按比例降帧；
+    #   压完还有预算 → 把分辨率按比例涨回一点（从原始帧重采样，避免二次缩放发糊）；
+    #   每轮都在内存里用已渲染帧重编码，不重新渲染。
+    cur_rgbs, cur_tw, cur_th = rgbs, tw, th
+    cur_n = len(cur_rgbs)
+    cur_cols = max(2, min(256, int(colors)))
+    data = _state_gif_encode_bytes(cur_rgbs, dur, cur_cols, max_palette=cur_cols)
+    cap = int(max_bytes or 0)
+    tries = 0
+    if cap > 0 and len(data) > cap:
+        for _ in range(6):
+            tries += 1
+            ratio = float(len(data)) / float(cap * 0.93)
+            h_new = int(round(cur_th / math.sqrt(max(1.0, ratio))))
+            if h_new >= cur_th:
+                h_new = cur_th - 1
+            if h_new < STATE_GIF_MIN_THUMB_H:
+                h_new = STATE_GIF_MIN_THUMB_H
+            if h_new >= cur_th:
+                break
+            w_new = max(1, int(round(cur_tw * h_new / float(cur_th))))
+            cur_rgbs = [f.resize((w_new, h_new), Image.LANCZOS) for f in cur_rgbs]
+            cur_tw, cur_th = w_new, h_new
+            data = _state_gif_encode_bytes(cur_rgbs, dur, cur_cols, max_palette=cur_cols)
+            _log('GIF导出: 超体积缩图第 %d 次: %dx%d 帧=%d fps=%.2f 色=%d -> %.2f MB / 上限 %.2f MB' % (
+                tries, cur_tw, cur_th, cur_n, cur_n / dur, cur_cols,
+                len(data) / 1048576.0, cap / 1048576.0))
+            if len(data) <= cap:
+                break
+        while len(data) > cap and cur_n > 2:
+            tries += 1
+            ratio = float(len(data)) / float(cap)
+            n_new = int(cur_n * (cap / float(len(data))) * 0.92)
+            if n_new >= cur_n:
+                n_new = cur_n - 1
+            n_new = max(2, min(cur_n - 1, n_new))
+            cur_rgbs = _state_gif_pick_frames(cur_rgbs, n_new)
+            cur_n = n_new
+            data = _state_gif_encode_bytes(cur_rgbs, dur, cur_cols, max_palette=cur_cols)
+            _log('GIF导出: 超体积降帧第 %d 次: %dx%d 帧=%d fps=%.2f 色=%d -> %.2f MB / 上限 %.2f MB' % (
+                tries, cur_tw, cur_th, cur_n, cur_n / dur, cur_cols,
+                len(data) / 1048576.0, cap / 1048576.0))
+    if cap > 0 and len(data) <= cap:
+        for _g in range(2):
+            ratio = float(cap) * 0.98 / float(max(1, len(data)))
+            if ratio <= 1.04:
+                break
+            h_up = int(round(cur_th * math.sqrt(ratio)))
+            if h_up > th:
+                h_up = th
+            if h_up <= cur_th:
+                break
+            w_up = max(1, int(round(tw * h_up / float(th))))
+            base_frames = _state_gif_pick_frames(rgbs, cur_n) if cur_n != len(rgbs) else rgbs
+            cand = [f.resize((w_up, h_up), Image.LANCZOS) for f in base_frames]
+            cand_data = _state_gif_encode_bytes(cand, dur, cur_cols, max_palette=cur_cols)
+            if len(cand_data) > cap:
+                break
+            cur_rgbs, cur_tw, cur_th, data = cand, w_up, h_up, cand_data
+            tries += 1
+            _log('GIF导出: 预算还够，分辨率涨回 %dx%d 帧=%d fps=%.2f 色=%d -> %.2f MB / 上限 %.2f MB' % (
+                cur_tw, cur_th, cur_n, cur_n / dur, cur_cols,
+                len(data) / 1048576.0, cap / 1048576.0))
+    with open(out_path, 'wb') as f:
+        f.write(data)
+    fps_out = cur_n / dur
+    _log('GIF导出: 完成 %s %dx%d 帧=%d fps=%.2f 色=%d 大小=%.2fMB 重压=%d次' % (
+        os.path.basename(out_path), cur_tw, cur_th, cur_n, fps_out, cur_cols,
+        len(data) / 1048576.0, tries))
+    return out_path, cur_n, fps_out, dur, 'GIF 动态照片（%d 帧，%g fps，%d×%d，%d 色，%.2f MB）' % (
+        cur_n, fps_out, cur_tw, cur_th, cur_cols, len(data) / 1048576.0)
+
+
+def export_single_state_gifs_batch(items, dev, outdir, anchor='center', with_ui=True,
+                                   progress=None, fps=STATE_GIF_FPS, thumb_h=STATE_GIF_THUMB_H,
+                                   cancel_event=None):
+    """批量导出多个壁纸包的单机型 GIF（动态照片）；items 为 [(path, parsed_pkg), ...]。
+    progress(file_idx_0based, total_files, base, frame_i, frame_n)。返回 (results, errors)：
+    results=[(out_path, base, note)], errors=[(path, msg)]"""
+    os.makedirs(outdir, exist_ok=True)
+    anim_cn = '动态照片'
+    _log('GIF批量导出开始: %d 个文件, dev=%s, outdir=%s, anchor=%s, ui=%s, fps=%s, thumb_h=%s' % (
+        len(items), dev[0], outdir, anchor, with_ui, fps, thumb_h))
+    results, errors = [], []
+    total = max(1, len(items))
+    for idx, (path, pkg) in enumerate(items):
+        if cancel_event is not None and cancel_event.is_set():
+            raise _ExportCancelled()
+        base = os.path.splitext(os.path.basename(path))[0]
+        prefix = '%s_%s_%s' % (anim_cn, base[:36], _safe_fname(dev[0]))
+        out_path = _unique_video_path(outdir, prefix, '.gif')
+        _log('GIF批量导出: 开始第 %d/%d 个: %s -> %s' % (idx + 1, total, path, out_path))
+
+        def _prog(i, n, _idx=idx, _base=base):
+            if progress:
+                progress(_idx, total, _base, i, n)
+
+        try:
+            res = export_single_state_gif(
+                pkg, dev, out_path, anchor, with_ui, fps=fps, thumb_h=thumb_h,
+                progress=_prog, cancel_event=cancel_event)
+        except _ExportCancelled:
+            raise
+        except Exception as e:
+            _log('GIF批量导出: 第 %d 个失败: %s: %s' % (idx + 1, type(e).__name__, e))
+            errors.append((path, str(e)))
+        else:
+            _log('GIF批量导出: 第 %d 个成功: %s' % (idx + 1, res[0]))
+            results.append((res[0], base, res[4]))
+    _log('GIF批量导出结束: 成功 %d 个, 失败 %d 个' % (len(results), len(errors)))
     return results, errors
 
 
@@ -13047,6 +13651,50 @@ def _selftest():
         print('FAIL: 圆角 mask 抗锯齿级数不足', levels)
         return 1
     print('OK mask AA alpha levels', levels)
+    gif_out = os.path.join(td, 'wall_sim_selftest.gif')
+    try:
+        os.remove(gif_out)
+    except OSError:
+        pass
+    gp, gn, gfpsy, gdur, gnote = export_single_state_gif(
+        pkg, dev, gif_out, 'center', True, fps=8, thumb_h=320)
+    try:
+        gim = Image.open(gp)
+        g_n = getattr(gim, 'n_frames', 1)
+        g_loop = gim.info.get('loop')
+        g_size = gim.size
+        g_total_ms = 0
+        for _gi in range(g_n):
+            gim.seek(_gi)
+            g_total_ms += int(gim.info.get('duration', 0) or 0)
+    except Exception as e:
+        print('FAIL: GIF 自测打不开:', e)
+        return 1
+    if g_n < 2 or g_loop != 0 or g_size[0] <= 1 or g_size[1] != 320 or abs(g_total_ms - gdur * 1000) > 300:
+        print('FAIL: GIF 自测异常 n_frames=%s loop=%s size=%s total_ms=%s dur=%.3f' % (
+            g_n, g_loop, g_size, g_total_ms, gdur))
+        return 1
+    print('OK gif', gp, gnote, 'n_frames', g_n, 'total_ms', g_total_ms)
+    # GIF 体积上限自测：把上限压到 150 KB，确认会自动降帧率/缩分辨率并压进上限
+    gif_cap = os.path.join(td, 'wall_sim_selftest_cap.gif')
+    try:
+        os.remove(gif_cap)
+    except OSError:
+        pass
+    gcp, gcn, gcfpsy, gcdur, gcnote = export_single_state_gif(
+        pkg, dev, gif_cap, 'center', True, fps=8, thumb_h=320, max_bytes=150000)
+    gcap_sz = os.path.getsize(gcp) if os.path.exists(gcp) else 0
+    try:
+        gcim = Image.open(gcp)
+        gc_loop = gcim.info.get('loop')
+        gc_n = getattr(gcim, 'n_frames', 1)
+    except Exception as e:
+        print('FAIL: GIF 体积上限自测打不开:', e)
+        return 1
+    if gcap_sz <= 0 or gcap_sz > 150000 or gc_loop != 0 or gc_n < 2:
+        print('FAIL: GIF 体积上限自测异常 size=%s loop=%s n=%s note=%s' % (gcap_sz, gc_loop, gc_n, gcnote))
+        return 1
+    print('OK gif cap', gcp, gcnote, 'bytes', gcap_sz)
     return 0
 
 # ---------------------------------------------------------------- GUI 圆角按钮控件
@@ -13725,6 +14373,11 @@ def run_gui_tk():
     btn_export_state_anim = RoundButton(exp_anim, text='🎬 状态动画(批量)…',
                                        command=lambda: export_state_anim_batch(), height=32, radius=12)
     btn_export_state_anim.pack(side='left', expand=True, fill='x')
+    exp_gif = ttk.Frame(left, style='Panel.TFrame')
+    exp_gif.pack(fill='x', pady=(0, 2))
+    btn_export_state_gif = RoundButton(exp_gif, text='📷 GIF 导出(动态照片)…',
+                                       command=lambda: export_state_gif_batch(), height=32, radius=12)
+    btn_export_state_gif.pack(side='left', expand=True, fill='x')
     stat_lbl = ttk.Label(left, text='', style='Sub.TLabel', wraplength=(344 if _IS_MAC else 300))
     stat_lbl.pack(anchor='w', pady=(2, 0))
 
@@ -16127,7 +16780,7 @@ def run_gui_tk():
 
     def _set_export_btns(enabled):
         for _b in (btn_export_sheet, btn_export_states, btn_export_video,
-                   btn_export_state_anim):
+                   btn_export_state_anim, btn_export_state_gif):
             try:
                 _b.configure(state='normal' if enabled else 'disabled')
             except Exception:
@@ -16385,6 +17038,187 @@ def run_gui_tk():
         _register_active_export(_cancel_ev, _eth)
         _eth.start()
         root.after(60, _poll_batch)
+
+    def export_state_gif_batch(paths=None, outdir=None):
+            """单机型 GIF 导出（动态照片，可批量）：只导出手机屏幕内容（像真机录屏，无标题/状态标签/页脚文字），
+            循环顺序：锁屏 → 上滑解锁（桌面）→ 下滑回锁 → 锁屏 → 全天候 → 回锁。"""
+            anim_cn = 'GIF（动态照片）'
+            anim_cycle = '锁屏 → 上滑解锁 → 桌面 → 回锁 → 全天候 → 回锁'
+            if paths is None and outdir is None:
+                messagebox.showinfo('单机型 GIF 导出（动态照片，可批量）使用方法',
+                    '使用步骤：\n'
+                    '1. 先在左侧机型列表里只勾选 1 个机型（一次只导出一个机型）；\n'
+                    '2. 点击“确定”后，在文件选择窗口按住 Command（⌘）逐个点选，或按住 Shift 连选多个 .tendies / .tendiex 壁纸包；\n'
+                    '3. 选择保存文件夹后，程序会为每个壁纸包各导出一个循环 GIF 动图（动态照片）：画面只有手机屏幕内容，像真机录屏一样，没有标题、状态标签、页脚等文字。\n\n'
+                    '循环顺序：%s。\n'
+                    '提示：加密 .tendiex 会逐个提示输入密码，取消即跳过该文件；同名文件自动加 _2。' % anim_cycle)
+            if state.get('_exporting_video'):
+                return
+            dev = _sel_one_dev('单机型 GIF 导出')
+            if dev is None:
+                return
+            if paths is None:
+                init_dir = ''
+                if state.get('pkg_path'):
+                    init_dir = os.path.dirname(state['pkg_path'])
+                if not init_dir or not os.path.isdir(init_dir):
+                    init_dir = os.path.join(os.path.expanduser('~'), 'Desktop')
+                paths = filedialog.askopenfilenames(
+                    title='选择要导出 GIF（动态照片）的壁纸包（可多选）', initialdir=init_dir,
+                    filetypes=[('tendies / tendiex 壁纸包', '*.tendies *.tendiex'), ('所有文件', '*.*')])
+                if not paths:
+                    return
+                paths = list(paths)
+            if outdir is None:
+                first_dir = os.path.dirname(paths[0]) if paths else ''
+                outdir = filedialog.askdirectory(
+                    title='选择 GIF（动态照片）保存文件夹（每个壁纸导出一个 GIF）',
+                    initialdir=first_dir if os.path.isdir(first_dir) else os.path.expanduser('~'))
+                if not outdir:
+                    return
+            # 在主线程解析壁纸包（加密 .tendiex 会在需要时弹密码框）
+            stat_lbl.config(text='正在解析壁纸包…')
+            try:
+                stat_lbl.update_idletasks()
+            except Exception:
+                pass
+            items, parse_errors = [], []
+            env_pw = os.environ.get('WALLSIM_TEST_TENDIEX_PW')
+            for _p in paths:
+                if not str(_p).lower().endswith(('.tendies', '.tendiex')):
+                    parse_errors.append((_p, '不是 .tendies / .tendiex 壁纸包'))
+                    continue
+                pw = env_pw
+                pkg = None
+                while True:
+                    try:
+                        pkg = parse_tendies(_p, password=pw)
+                        break
+                    except TendiexPasswordRequired:
+                        pw = simpledialog.askstring('tendiex 密码', '“%s”已加密，请输入密码：' %
+                                                    os.path.basename(_p), show='*', parent=root)
+                        if pw is None:
+                            break
+                    except TendiexPasswordError:
+                        messagebox.showerror('密码错误', '“%s”的密码不正确，请重新输入。' % os.path.basename(_p))
+                        pw = simpledialog.askstring('tendiex 密码', '请重新输入密码：', show='*', parent=root)
+                        if pw is None:
+                            break
+                    except Exception as _e:
+                        parse_errors.append((_p, str(_e)))
+                        break
+                if pkg is not None:
+                    items.append((_p, pkg))
+            if not items:
+                msg = '没有可导出的壁纸包。'
+                if parse_errors:
+                    msg += '\n\n' + '\n'.join('• %s：%s' % (os.path.basename(_a), _b)
+                                               for _a, _b in parse_errors[:6])
+                messagebox.showerror('无法导出', msg)
+                return
+
+            state['_exporting_video'] = True
+            _set_export_btns(False)
+            stat_lbl.config(text='正在导出单机型%s 1/%d…' % (anim_cn, len(items)))
+            q = queue.Queue()
+            job = dict(anchor=anchor_var.get(), ui=bool(ui_var.get()))
+            _cancel_ev = threading.Event()
+            state['_export_cancel'] = _cancel_ev
+
+            def _worker():
+                _log('GIF导出线程: 启动（dev=%s, items=%d）' % (dev[0], len(items)))
+                try:
+                    res, errs = export_single_state_gifs_batch(
+                        items, dev, outdir, job['anchor'], job['ui'],
+                        progress=lambda fi, ft, base, i, n: q.put(('prog', fi, ft, base, i, n)),
+                        cancel_event=_cancel_ev)
+                except _ExportCancelled:
+                    _log('GIF导出线程: 用户取消，已清理半成品')
+                    q.put(('cancelled',))
+                except Exception as _e:
+                    try:
+                        import traceback as _tb
+                        _log('GIF导出线程: 异常\n' + _tb.format_exc())
+                    except Exception:
+                        pass
+                    q.put(('err', _e))
+                else:
+                    _log('GIF导出线程: 正常结束 res=%d errs=%d' % (len(res), len(errs)))
+                    q.put(('done', res, errs))
+                finally:
+                    _unregister_active_export(_cancel_ev)
+                _log('GIF导出线程: 退出')
+
+            def _finish_batch(payload):
+                state['_exporting_video'] = False
+                state['_export_cancel'] = None
+                _set_export_btns(True)
+                kind = payload[0]
+                if kind == 'cancelled':
+                    stat_lbl.config(text='已取消导出')
+                    return
+                if kind == 'err':
+                    stat_lbl.config(text='导出失败')
+                    messagebox.showerror('导出失败', str(payload[1]))
+                    return
+                results, errs = payload[1], payload[2]
+                all_errs = list(parse_errors) + list(errs)
+                if results:
+                    stat_lbl.config(text='已导出 %d 个%s：%s' % (len(results), anim_cn, outdir))
+                    lines = ['已导出 %d 个单机型%s：' % (len(results), anim_cn), outdir, '']
+                    for _out, _base, _note in results[:12]:
+                        lines.append('• %s — %s' % (os.path.basename(_out), _note))
+                    if len(results) > 12:
+                        lines.append('… 以及另外 %d 个文件' % (len(results) - 12))
+                    if all_errs:
+                        lines.append('')
+                        lines.append('跳过/失败 %d 个：' % len(all_errs))
+                        for _p, _m in all_errs[:6]:
+                            lines.append('• %s：%s' % (os.path.basename(_p), _m))
+                    messagebox.showinfo('单机型%s导出完成' % anim_cn, '\n'.join(lines))
+                else:
+                    stat_lbl.config(text='导出失败')
+                    msg = '没有成功导出 GIF。'
+                    if all_errs:
+                        msg += '\n\n' + '\n'.join('• %s：%s' % (os.path.basename(_a), _b)
+                                                   for _a, _b in all_errs[:6])
+                    messagebox.showerror('导出失败', msg)
+
+            def _poll_batch():
+                last = None
+                try:
+                    while True:
+                        item = q.get_nowait()
+                        if item[0] == 'prog':
+                            last = item
+                        else:
+                            _log('主线程: 收到 GIF 导出结果 %r' % (item[0],))
+                            try:
+                                _finish_batch(item)
+                            except Exception:
+                                try:
+                                    import traceback as _tb
+                                    _log('主线程: GIF _finish_batch 异常\n' + _tb.format_exc())
+                                except Exception:
+                                    pass
+                                raise
+                            _log('主线程: GIF 导出结果处理完成')
+                            return
+                except queue.Empty:
+                    pass
+                if last is not None:
+                    _fi, _ft, _base, _i, _n = last[1], last[2], last[3], last[4], last[5]
+                    pct = int(round(_i * 100.0 / max(1, _n)))
+                    stat_lbl.config(text='正在导出 GIF（动态照片） %d/%d：%s %d/%d（%d%%）' % (
+                        _fi + 1, _ft, _base[:18], _i, _n, pct))
+                if state.get('_exporting_video'):
+                    root.after(80, _poll_batch)
+
+            _eth = threading.Thread(target=_worker, daemon=True)
+            state['_export_thread'] = _eth
+            _register_active_export(_cancel_ev, _eth)
+            _eth.start()
+            root.after(60, _poll_batch)
 
     # ---- 拖放打开文件（Windows）
     def _handle_dropped(p):
@@ -16841,6 +17675,40 @@ def run_gui_tk():
         _atexit.register(_native_safe_shutdown)
     except Exception:
         pass
+    _test_gif_out = os.environ.get('WALLSIM_TEST_GIF_EXPORT')
+    if _test_gif_out:
+        def _run_test_gif():
+            try:
+                _gpkg = os.environ.get('WALLSIM_TEST_GIF_PKG') or os.path.expanduser('~/Downloads/touka.tendies')
+                _gpkg2 = os.environ.get('WALLSIM_TEST_GIF_PKG2')
+                _gpths = [_gpkg] + ([_gpkg2] if _gpkg2 else [])
+                _gdev_nm = os.environ.get('WALLSIM_TEST_GIF_DEV') or 'iPhone 18 Pro (6.3'
+                _gi = next((i for i, d in enumerate(DEVICES) if d[0].startswith(_gdev_nm)), None)
+                if _gi is not None:
+                    for _j, _v in enumerate(dev_vars):
+                        _v.set(_j == _gi)
+                    refresh()
+                    _log('TEST: 已选机型 %s' % DEVICES[_gi][0])
+                if os.environ.get('WALLSIM_TEST_GIF_NODIALOG') == '1':
+                    messagebox.showinfo = lambda *a, **k: _log('DIALOG showinfo: %r' % (a[:2],))
+                    messagebox.showerror = lambda *a, **k: _log('DIALOG showerror: %r' % (a[:2],))
+                _log('TEST: 触发 export_state_gif_batch out=%s' % _test_gif_out)
+                export_state_gif_batch(paths=_gpths, outdir=_test_gif_out)
+            except Exception:
+                import traceback as _tb
+                _log('TEST: GIF 触发异常\n' + _tb.format_exc())
+        _gac = os.environ.get('WALLSIM_TEST_GIF_AUTOCLOSE_MS')
+        if _gac:
+            def _test_gif_auto_close():
+                _log('TEST: GIF 自动关闭窗口')
+                try:
+                    root.destroy()
+                except Exception:
+                    pass
+                _log('TEST: root.destroy 已调用')
+            root.after(int(_gac), _test_gif_auto_close)
+        root.after(int(os.environ.get('WALLSIM_TEST_GIF_AT', '2400')), _run_test_gif)
+
     root.mainloop()
     _native_safe_shutdown()
     # pyglet 隐藏 GL 窗口在解释器退出阶段的析构顺序问题，在 macOS 上用过显卡渲染后
