@@ -1,6 +1,6 @@
 name: Publish macOS v2.1.0 Release
 
-# 一次性发布流程：同步 v2.1.0 的 Mac 源码与文档（源码经 SHA256 校验），
+# 一次性发布流程（重试 2）：同步 v2.1.0 的 Mac 源码与文档（源码经 SHA256 校验），
 # 再在 GitHub 托管的 Apple Silicon macOS 运行器上执行 .github/build_macos_v2.sh：
 # 编译 Swift 原生引擎 → PyInstaller 打包 → --selftest（含 GIF 自测）→
 # 发布正式 Release v2.1.0（WallpaperSimulator-v2.1.0-macOS-arm64.zip + SHA256SUMS-macOS.txt）
